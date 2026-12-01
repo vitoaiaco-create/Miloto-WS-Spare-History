@@ -38,6 +38,7 @@ import {
   canonicalKeyFor,
   toScanFaultStatus,
 } from "./scan-faults"
+import { resolveSweepStatus, type SweepStatus } from "./sweep-status"
 import { classifyFaultSeverity, resolveSeverity } from "./severity-and-patterns"
 import type { PttVerificationAudit } from "./verification-audit-schema"
 
@@ -192,23 +193,6 @@ export const PTT_SEVERITY_DISPLAY: Record<PttOverallSeverity, string> = {
   CLEAR: "Clear",
 }
 
-export type PttReportCaseStatusLabel =
-  | "VERIFIED CLOSED"
-  | "CLOSED (ACCEPTED RESIDUALS)"
-  | "PARTIAL / BLOCKED"
-  | "NO PROGRESS"
-  | "OPEN"
-
-const CASE_STATUS_REPORT_LABELS: Record<PttCaseStatus, PttReportCaseStatusLabel> =
-  {
-    VERIFIED_CLOSED: "VERIFIED CLOSED",
-    CLOSED_ACCEPTED_RESIDUALS: "CLOSED (ACCEPTED RESIDUALS)",
-    PARTIAL_BLOCKED: "PARTIAL / BLOCKED",
-    REJECTED_INCOMPLETE: "PARTIAL / BLOCKED",
-    REJECTED_NO_PROGRESS: "NO PROGRESS",
-    OPEN: "OPEN",
-  }
-
 const GENERATION_LABELS: Record<string, string> = {
   FH_V3: "FH V3",
   FH_V4: "FH V4",
@@ -257,7 +241,14 @@ export type PttReportTruck = {
   lastVerifiedDate: string
   isVerified: boolean
   caseStatus: PttCaseStatus
-  caseStatusLabel: PttReportCaseStatusLabel
+  /**
+   * Unified sweep / handover status (`sweep-status.ts`), computed over ALL
+   * severities so a severity-filtered export never relabels a truck. The
+   * Works Tracker reads this very value.
+   */
+  sweepStatus: SweepStatus
+  /** `sweepStatus.label`, e.g. `COMPLETE - Clean Closure`. */
+  statusLabel: string
   /** Closure audit (CLOSED_ACCEPTED_RESIDUALS only; blank otherwise). */
   closureReasonLabel: string
   closureNote: string
@@ -313,6 +304,10 @@ export type PttReportFaultRow = PttReportFaultItem & {
   fleetId: string
   generation: string
   sessionId: number
+  /** The owning truck's unified status (identical on every surface). */
+  sweepStatus: SweepStatus
+  /** `sweepStatus.label`. */
+  sweepStatusLabel: string
 }
 
 export type PttReportLedgerItem = {
@@ -817,6 +812,16 @@ function buildTruck(
   if (faults.length === 0) return null
 
   const caseStatus = effectiveCaseStatus(session)
+  // Unified status: over every severity (never the export's severity filter).
+  const sweepStatus = resolveSweepStatus({
+    hasBaseline: true,
+    hasAfterScan: latestVerification !== null,
+    acceptedResiduals: caseStatus === "CLOSED_ACCEPTED_RESIDUALS",
+    clearedCount: allItems.filter((item) => item.status === "CLEARED").length,
+    outstandingCount: allItems.filter(
+      (item) => item.status === "NEW_REGRESSION" || item.status === "STILL_OPEN"
+    ).length,
+  })
   const clearedItems = isVerified
     ? faults.filter((item) => item.status === "CLEARED")
     : []
@@ -871,7 +876,8 @@ function buildTruck(
     lastVerifiedDate: lastVerified ? formatDate(lastVerified) : "",
     isVerified,
     caseStatus,
-    caseStatusLabel: CASE_STATUS_REPORT_LABELS[caseStatus],
+    sweepStatus,
+    statusLabel: sweepStatus.label,
     closureReasonLabel:
       caseStatus === "CLOSED_ACCEPTED_RESIDUALS" && session.closureReasonCategory
         ? PTT_CLOSURE_REASON_LABELS[session.closureReasonCategory]
@@ -1140,6 +1146,8 @@ export function buildPttReportData(
         fleetId: truck.fleetId,
         generation: truck.generation,
         sessionId: truck.sessionId,
+        sweepStatus: truck.sweepStatus,
+        sweepStatusLabel: truck.statusLabel,
       })
     }
   }

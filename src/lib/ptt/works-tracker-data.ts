@@ -22,6 +22,13 @@ import {
   type PttReportInput,
   type PttReportTruck,
 } from "./report-data"
+import {
+  isResidualOutcome,
+  resolveSweepStatus,
+  type SweepOutcome,
+  type SweepPrimary,
+  type SweepStatus,
+} from "./sweep-status"
 
 // Fleet Diagnostic Works Tracker: one row per ACTIVE truck showing how far the
 // diagnostic sweep has got (PENDING -> PARTIAL -> COMPLETE). Pure and
@@ -41,15 +48,11 @@ export type PttWorksTrackerInput = PttReportInput & {
   roster: readonly PttWorksTrackerRosterTruck[]
 }
 
-export type WorksTrackerStatus = "COMPLETE" | "PARTIAL" | "PENDING"
+/** The unified primary sweep status (`sweep-status.ts`). */
+export type WorksTrackerStatus = SweepPrimary
 
-export type WorksTrackerOutcome =
-  | "Clean Closure"
-  | "Closed (Accepted Residuals)"
-  | "Residual Faults"
-  | "No Progress"
-  | "Fault Clearance Pending"
-  | "Not Scanned"
+/** The unified secondary outcome (`sweep-status.ts`). */
+export type WorksTrackerOutcome = SweepOutcome
 
 /** `FH V3` / `FH V4` / `\u2014` (not yet identified). */
 export type WorksTrackerGeneration = "FH V3" | "FH V4" | "\u2014"
@@ -75,6 +78,8 @@ export type WorksTrackerRow = {
   generation: WorksTrackerGeneration
   trackerStatus: WorksTrackerStatus
   closureOutcome: WorksTrackerOutcome
+  /** `<PRIMARY> - <Outcome>`, identical to the Fault Report / Directives. */
+  statusLabel: string
   /** `YYYY-MM-DD` of the baseline scan, or `null` when there is none. */
   beforePhotoDate: string | null
   /** `YYYY-MM-DD` of the final verification scan, or `null`. */
@@ -119,7 +124,7 @@ export type WorksTrackerKpis = {
   cleanClosureCount: number
   /** COMPLETE rows a manager closed with accepted residual faults. */
   closedAcceptedResidualsCount: number
-  /** COMPLETE rows still open with residual faults (never a manager release). */
+  /** COMPLETE rows Unresolved (No Progress) or Outstanding (Action Required). */
   residualFaultsTrucksCount: number
   totalClearedFaults: number
   totalResidualFaults: number
@@ -438,11 +443,19 @@ export function buildWorksTrackerData(
     const session = chosen.get(fleetId)
 
     if (!session) {
+      const pending = resolveSweepStatus({
+        hasBaseline: false,
+        hasAfterScan: false,
+        acceptedResiduals: false,
+        clearedCount: 0,
+        outstandingCount: 0,
+      })
       rows.push({
         fleetId,
         generation,
-        trackerStatus: "PENDING",
-        closureOutcome: "Not Scanned",
+        trackerStatus: pending.primary,
+        closureOutcome: pending.outcome,
+        statusLabel: pending.label,
         beforePhotoDate: null,
         afterPhotoDate: null,
         turnaroundDays: null,
@@ -463,13 +476,25 @@ export function buildWorksTrackerData(
     const openingFaultsCount =
       baselineTrucks.get(session.id)?.outstandingCount ?? 0
     const beforePhotoDate = formatDate(session.scannedAt)
+    // One verdict for every surface: the engine's own `sweepStatus` (the
+    // fallback only covers a case with no fault rows at all).
+    const sweep: SweepStatus =
+      finalTruck?.sweepStatus ??
+      resolveSweepStatus({
+        hasBaseline: true,
+        hasAfterScan: finalPhoto !== undefined,
+        acceptedResiduals: session.caseStatus === "CLOSED_ACCEPTED_RESIDUALS",
+        clearedCount: 0,
+        outstandingCount: 0,
+      })
 
-    if (!finalPhoto) {
+    if (sweep.primary === "PARTIAL") {
       rows.push({
         fleetId,
         generation,
-        trackerStatus: "PARTIAL",
-        closureOutcome: "Fault Clearance Pending",
+        trackerStatus: sweep.primary,
+        closureOutcome: sweep.outcome,
+        statusLabel: sweep.label,
         beforePhotoDate,
         afterPhotoDate: null,
         turnaroundDays: Math.max(0, daysBetween(session.scannedAt, now)),
@@ -485,26 +510,16 @@ export function buildWorksTrackerData(
       continue
     }
 
-    // COMPLETE: the latest verification scan is the final photo.
+    // COMPLETE: the latest verification scan is the final photo (none for a
+    // baseline-only manager closure, whose residuals are the baseline's).
     // Counts are the lengths of the printed lists, so a number never
     // disagrees with the lines next to it (approved exceptions never appear).
     const clearedFaultItems = sortedFaultItems(finalTruck?.clearedItems ?? [])
     const residualFaultItems = sortedFaultItems(finalTruck?.outstandingItems ?? [])
     const clearedFaultsCount = clearedFaultItems.length
     const residualFaultsCount = residualFaultItems.length
-    const acceptedResiduals =
-      finalTruck?.caseStatus === "CLOSED_ACCEPTED_RESIDUALS"
-
-    // The tracker status stays COMPLETE (both photos exist); the outcome says
-    // HOW the job ended. A manager release is never a "Clean Closure", even
-    // when its residuals were saved as exceptions (residual faults = 0).
-    const closureOutcome: WorksTrackerOutcome = acceptedResiduals
-      ? "Closed (Accepted Residuals)"
-      : residualFaultsCount === 0
-        ? "Clean Closure"
-        : finalTruck?.caseStatus === "REJECTED_NO_PROGRESS"
-          ? "No Progress"
-          : "Residual Faults"
+    const acceptedResiduals = sweep.outcome === "Closed (Accepted Residuals)"
+    const closedAt = finalPhoto?.scannedAt ?? session.closedAt ?? null
     const closureNote =
       acceptedResiduals && finalTruck
         ? [finalTruck.closureReasonLabel ?? "", finalTruck.closureNote ?? ""]
@@ -516,14 +531,15 @@ export function buildWorksTrackerData(
     rows.push({
       fleetId,
       generation,
-      trackerStatus: "COMPLETE",
-      closureOutcome,
+      trackerStatus: sweep.primary,
+      closureOutcome: sweep.outcome,
+      statusLabel: sweep.label,
       beforePhotoDate,
-      afterPhotoDate: formatDate(finalPhoto.scannedAt),
-      turnaroundDays: Math.max(
-        0,
-        daysBetween(session.scannedAt, finalPhoto.scannedAt)
-      ),
+      afterPhotoDate: finalPhoto ? formatDate(finalPhoto.scannedAt) : null,
+      turnaroundDays:
+        closedAt === null
+          ? null
+          : Math.max(0, daysBetween(session.scannedAt, closedAt)),
       openingFaultsCount,
       clearedFaultsCount,
       residualFaultsCount,
@@ -565,20 +581,16 @@ export function buildWorksTrackerData(
     partialPct: percentOf(partialCount, totalFleet),
     pendingCount,
     pendingPct: percentOf(pendingCount, totalFleet),
-    // Clean + Closed (Accepted Residuals) + Open with Residual Faults always
-    // add up to Complete (the Excel summary uses the same three criteria).
+    // Clean + Closed (Accepted Residuals) + Unresolved / Outstanding always
+    // add up to Complete (the Excel summary uses the same outcome criteria).
     cleanClosureCount: complete.filter(
-      (row) =>
-        row.residualFaultsCount === 0 &&
-        row.closureOutcome !== "Closed (Accepted Residuals)"
+      (row) => row.closureOutcome === "Clean Closure"
     ).length,
     closedAcceptedResidualsCount: complete.filter(
       (row) => row.closureOutcome === "Closed (Accepted Residuals)"
     ).length,
-    residualFaultsTrucksCount: complete.filter(
-      (row) =>
-        (row.residualFaultsCount ?? 0) >= 1 &&
-        row.closureOutcome !== "Closed (Accepted Residuals)"
+    residualFaultsTrucksCount: complete.filter((row) =>
+      isResidualOutcome(row.closureOutcome)
     ).length,
     totalClearedFaults: sum((row) => row.clearedFaultsCount),
     totalResidualFaults: sum((row) => row.residualFaultsCount),

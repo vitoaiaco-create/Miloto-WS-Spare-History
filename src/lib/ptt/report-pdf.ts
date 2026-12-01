@@ -15,7 +15,12 @@ import {
   type PttReportTruck,
 } from "./report-data"
 import type { PttOverallSeverity } from "../ptt-diagnostics"
-import type { PttCaseStatus } from "./constants"
+import {
+  SWEEP_PRIMARY_TONE,
+  SWEEP_STATUS_TONE,
+  type SweepStatus,
+  type SweepTone,
+} from "./sweep-status"
 
 // The two standalone landscape PDFs of the Fleet Diagnostics (PTT Intel)
 // exports, built with `jspdf` (+ `jspdf-autotable` for the row-by-row log).
@@ -263,8 +268,10 @@ export function buildFaultReportPdf(data: PttReportData): PttPdfResult {
   ])
 
   const printable = pageWidth - PAGE_MARGIN * 2
-  const fixed = [19, 17, 46, 52, 24, 30]
+  // Fleet No. also carries the truck's unified status (two short lines).
+  const fixed = [19, 30, 43, 42, 24, 30]
   const widths = [...fixed, printable - fixed.reduce((a, b) => a + b, 0)]
+  const FLEET_COLUMN = 1
   const SEVERITY_COLUMN = 4
   const STATUS_COLUMN = 5
 
@@ -297,7 +304,11 @@ export function buildFaultReportPdf(data: PttReportData): PttPdfResult {
           ]
         : faultRows.map((row) => [
             row.scanDate,
-            row.fleetId,
+            pdfText(
+              `${row.fleetId}
+${row.sweepStatus.primary}
+${row.sweepStatus.outcome}`
+            ),
             pdfText(
               [
                 row.codeLabel,
@@ -335,6 +346,11 @@ export function buildFaultReportPdf(data: PttReportData): PttPdfResult {
       if (hook.section !== "body" || faultRows.length === 0) return
       const row = faultRows[hook.row.index]
       if (!row) return
+      if (hook.column.index === FLEET_COLUMN) {
+        hook.cell.styles.fontSize = 7
+        hook.cell.styles.textColor =
+          SWEEP_TONE_TEXT[SWEEP_STATUS_TONE[row.sweepStatus.outcome]]
+      }
       if (hook.column.index === SEVERITY_COLUMN) {
         hook.cell.styles.fillColor = SEVERITY_PDF_FILL[row.severity]
         hook.cell.styles.textColor = SEVERITY_PDF_TEXT[row.severity]
@@ -455,14 +471,67 @@ export const MUTED: Rgb = [100, 116, 139]
 export const GREEN_DARK: Rgb = [20, 83, 45]
 export const RED_DARK: Rgb = [153, 27, 27]
 
-const CASE_BADGE_FILL: Record<PttCaseStatus, Rgb> = {
-  VERIFIED_CLOSED: [22, 163, 74],
+/** Badge fill (white text) of a unified sweep-status tone. */
+export const SWEEP_TONE_FILL: Record<SweepTone, Rgb> = {
+  gray: [100, 116, 139],
+  amber: [217, 119, 6],
+  red: [185, 28, 28],
+  orange: [234, 88, 12],
   // Teal: closed by a manager release, visibly different from a clean closure.
-  CLOSED_ACCEPTED_RESIDUALS: [13, 148, 136],
-  PARTIAL_BLOCKED: [220, 38, 38],
-  REJECTED_INCOMPLETE: [220, 38, 38],
-  REJECTED_NO_PROGRESS: [185, 28, 28],
-  OPEN: [217, 119, 6],
+  teal: [13, 148, 136],
+  green: [22, 163, 74],
+}
+
+/** Text colour of a unified sweep-status tone on a white cell. */
+export const SWEEP_TONE_TEXT: Record<SweepTone, Rgb> = {
+  gray: MUTED,
+  amber: [146, 64, 14],
+  red: RED_DARK,
+  orange: [154, 52, 18],
+  teal: [15, 118, 110],
+  green: GREEN_DARK,
+}
+
+/**
+ * The unified status as two stacked lines: the primary pill
+ * (`PENDING` / `PARTIAL` / `COMPLETE`) and the outcome below it. Shared by the
+ * Works Tracker and the Executive Directives so both print the same thing.
+ */
+export function sweepStatusLines(
+  doc: jsPDF,
+  status: SweepStatus,
+  width: number,
+  gapBefore = 0
+): RichLine[] {
+  return [
+    ...wrapLines(
+      doc,
+      status.primary,
+      {
+        font: "bold",
+        size: 6.4,
+        color: [255, 255, 255],
+        bg: SWEEP_TONE_FILL[SWEEP_PRIMARY_TONE[status.primary]],
+        badge: true,
+        inset: 1.3,
+        padTop: 0.7,
+        padBottom: 0.7,
+        gapBefore,
+      },
+      width
+    ),
+    ...wrapLines(
+      doc,
+      status.outcome,
+      {
+        font: "bold",
+        size: 6.8,
+        color: SWEEP_TONE_TEXT[SWEEP_STATUS_TONE[status.outcome]],
+        gapBefore: 1.4,
+      },
+      width
+    ),
+  ]
 }
 
 export type StyleSpec = Omit<RichLine, "text">
@@ -613,22 +682,7 @@ function truckCell(doc: jsPDF, truck: PttReportTruck, width: number): RichLine[]
     )
   }
   lines.push(
-    ...wrapLines(
-      doc,
-      truck.caseStatusLabel,
-      {
-        font: "bold",
-        size: 6.2,
-        color: [255, 255, 255],
-        bg: CASE_BADGE_FILL[truck.caseStatus],
-        badge: true,
-        inset: 1.3,
-        padTop: 0.7,
-        padBottom: 0.7,
-        gapBefore: 1.6,
-      },
-      width
-    ),
+    ...sweepStatusLines(doc, truck.sweepStatus, width, 1.6),
     ...wrapLines(
       doc,
       `Clr ${truck.clearedCount} | Open ${truck.outstandingCount} | Reg ${truck.newRegressionsCount} | Exc ${truck.approvedExceptionsCount}`,
@@ -666,7 +720,8 @@ function outstandingCell(
         {
           font: "bold",
           size: 6.8,
-          color: truck.caseStatus === "VERIFIED_CLOSED" ? GREEN_DARK : MUTED,
+          color:
+            truck.sweepStatus.outcome === "Clean Closure" ? GREEN_DARK : MUTED,
         },
         width
       )

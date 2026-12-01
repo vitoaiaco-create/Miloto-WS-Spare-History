@@ -2,21 +2,18 @@ import { format } from "date-fns"
 import type { Cell, Workbook, Worksheet } from "exceljs"
 
 import {
-  GREEN,
-  GREY,
-  SOFT_AMBER,
-  SOFT_RED,
+  SWEEP_TONE_LOOK,
   addSheet,
   applyLook,
+  sweepStatusLook,
   type Column,
-  type Look,
 } from "./report-excel"
+import { SWEEP_PRIMARY_TONE } from "./sweep-status"
 import {
   describeWorksTrackerFilters,
   describeWorksTrackerOrder,
   pttWorksTrackerFileName,
   type WorksTrackerData,
-  type WorksTrackerOutcome,
   type WorksTrackerRow,
   type WorksTrackerStatus,
 } from "./works-tracker-data"
@@ -45,30 +42,11 @@ export const WORKS_TRACKER_SHEET_HEADERS = [
   "Residual Fault Codes",
 ] as const
 
-const STATUS_LOOK: Record<WorksTrackerStatus, Look> = {
-  COMPLETE: GREEN,
-  PARTIAL: SOFT_AMBER,
-  PENDING: GREY,
-}
-
-const OUTCOME_LOOK: Partial<Record<WorksTrackerOutcome, Look>> = {
-  "Clean Closure": GREEN,
-  // Soft blue-green, same as the Fault Report's case-status cell.
-  "Closed (Accepted Residuals)": {
-    fill: "FFCCFBF1",
-    font: "FF115E59",
-    bold: true,
-  },
-  "Residual Faults": SOFT_RED,
-  "No Progress": SOFT_RED,
-  "Fault Clearance Pending": SOFT_AMBER,
-}
-
 const trackerColumns: Column<WorksTrackerRow>[] = [
   { header: "Fleet No.", width: 11, value: (r) => r.fleetId },
   { header: "Gen", width: 8, center: true, value: (r) => r.generation },
   { header: "Tracker Status", width: 15, center: true, value: (r) => r.trackerStatus },
-  { header: "Closure Outcome", width: 17, center: true, value: (r) => r.closureOutcome },
+  { header: "Closure Outcome", width: 28, center: true, value: (r) => r.closureOutcome },
   { header: "Before Photo Date", width: 14, center: true, value: (r) => r.beforePhotoDate },
   { header: "After Photo Date", width: 14, center: true, value: (r) => r.afterPhotoDate },
   {
@@ -92,7 +70,12 @@ const COL = {
   cleared: "I",
   residual: "J",
 }
+const CLEAN_OUTCOME = "Clean Closure"
 const ACCEPTED_OUTCOME = "Closed (Accepted Residuals)"
+const RESIDUAL_OUTCOMES = [
+  "Unresolved (No Progress)",
+  "Outstanding (Action Required)",
+] as const
 const FIRST_DATA_ROW = 2
 const SUMMARY_SHEET = WORKS_TRACKER_SHEET_NAMES[0]
 
@@ -200,9 +183,9 @@ function buildSummarySheet(workbook: Workbook, data: WorksTrackerData): Workshee
     },
     {
       // Clean Closures + Closed (Accepted Residuals) + Complete with Residual
-      // Faults always add up to Complete.
+      // Faults (Unresolved + Outstanding) always add up to Complete.
       label: "Clean Closures",
-      formula: `COUNTIFS(${range(COL.status)},"COMPLETE",${range(COL.outcome)},"<>${ACCEPTED_OUTCOME}",${range(COL.residual)},0)`,
+      formula: `COUNTIFS(${range(COL.status)},"COMPLETE",${range(COL.outcome)},"${CLEAN_OUTCOME}")`,
       result: kpis.cleanClosureCount,
     },
     {
@@ -212,7 +195,10 @@ function buildSummarySheet(workbook: Workbook, data: WorksTrackerData): Workshee
     },
     {
       label: "Complete with Residual Faults",
-      formula: `COUNTIFS(${range(COL.status)},"COMPLETE",${range(COL.outcome)},"<>${ACCEPTED_OUTCOME}",${range(COL.residual)},">0")`,
+      formula: RESIDUAL_OUTCOMES.map(
+        (outcome) =>
+          `COUNTIFS(${range(COL.status)},"COMPLETE",${range(COL.outcome)},"${outcome}")`
+      ).join("+"),
       result: kpis.residualFaultsTrucksCount,
     },
     {
@@ -310,10 +296,11 @@ export async function buildWorksTrackerWorkbook(
     data.rows,
     (row, cellOf) => {
       const status = cellOf("Tracker Status")
-      if (status) applyLook(status, STATUS_LOOK[row.trackerStatus])
+      if (status) {
+        applyLook(status, SWEEP_TONE_LOOK[SWEEP_PRIMARY_TONE[row.trackerStatus]])
+      }
       const outcome = cellOf("Closure Outcome")
-      const outcomeLook = OUTCOME_LOOK[row.closureOutcome]
-      if (outcome && outcomeLook) applyLook(outcome, outcomeLook)
+      if (outcome) applyLook(outcome, sweepStatusLook({ outcome: row.closureOutcome }))
     }
   )
   buildSummarySheet(workbook, data)

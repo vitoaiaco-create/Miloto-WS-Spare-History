@@ -13,6 +13,7 @@ import {
   type PttReportTruck,
 } from "./report-data"
 import type { PttLedgerStatus } from "./constants"
+import { SWEEP_STATUS_TONE, type SweepStatus, type SweepTone } from "./sweep-status"
 
 // The single 3-tab Fleet Diagnostics workbook, executive-first:
 //   1. Executive Truck Directives  (one row per truck)
@@ -51,6 +52,7 @@ export const EXECUTIVE_SHEET_HEADERS = [
 export const FAULT_REGISTER_HEADERS = [
   "Date",
   "Fleet No.",
+  "Truck Status",
   "Gen",
   "Canonical Key",
   "Fault Code",
@@ -111,13 +113,19 @@ const ORANGE: Look = { fill: "FFFED7AA", font: "FF9A3412", bold: true }
 // Soft blue-green: closed by a manager release, not by a clean re-scan.
 const TEAL: Look = { fill: "FFCCFBF1", font: "FF115E59", bold: true }
 
-const CASE_STATUS_LOOK: Record<PttReportTruck["caseStatusLabel"], Look> = {
-  "VERIFIED CLOSED": GREEN,
-  "CLOSED (ACCEPTED RESIDUALS)": TEAL,
-  "PARTIAL / BLOCKED": SOFT_RED,
-  "NO PROGRESS": SOFT_RED,
-  OPEN: SOFT_AMBER,
+/** Cell look of a unified sweep-status tone (both workbooks). */
+export const SWEEP_TONE_LOOK: Record<SweepTone, Look> = {
+  gray: GREY,
+  amber: SOFT_AMBER,
+  red: SOFT_RED,
+  orange: ORANGE,
+  teal: TEAL,
+  green: GREEN,
 }
+
+/** The look of a unified status, keyed by its outcome. */
+export const sweepStatusLook = (status: Pick<SweepStatus, "outcome">): Look =>
+  SWEEP_TONE_LOOK[SWEEP_STATUS_TONE[status.outcome]]
 
 const FAULT_STATUS_LOOK: Record<PttReportFaultStatus, Look> = {
   CLEARED: GREEN,
@@ -142,7 +150,7 @@ const bulleted = (items: readonly string[]) =>
 function closureAudit(truck: PttReportTruck): string {
   if (truck.caseStatus !== "CLOSED_ACCEPTED_RESIDUALS") return ""
   return [
-    "CLOSED (ACCEPTED RESIDUALS)",
+    truck.statusLabel,
     truck.closureReasonLabel && `Reason: ${truck.closureReasonLabel}`,
     truck.closureNote && `Note: ${truck.closureNote}`,
     truck.closedDate && `Closed: ${truck.closedDate}`,
@@ -175,7 +183,7 @@ const executiveColumns: Column<PttReportTruck>[] = [
     center: true,
     value: (t) => t.lastVerifiedDate,
   },
-  { header: "Case Status", width: 19, center: true, value: (t) => t.caseStatusLabel },
+  { header: "Case Status", width: 30, center: true, value: (t) => t.statusLabel },
   {
     header: "Overall Severity",
     width: 17,
@@ -233,6 +241,12 @@ const executiveColumns: Column<PttReportTruck>[] = [
 const faultColumns: Column<PttReportFaultRow>[] = [
   { header: "Date", width: 12, center: true, value: (r) => r.scanDate },
   { header: "Fleet No.", width: 11, value: (r) => r.fleetId },
+  {
+    header: "Truck Status",
+    width: 30,
+    center: true,
+    value: (r) => r.sweepStatusLabel,
+  },
   { header: "Gen", width: 8, center: true, value: (r) => r.generation },
   { header: "Canonical Key", width: 24, value: (r) => r.canonicalKey },
   {
@@ -404,7 +418,7 @@ export async function buildPttWorkbook(data: PttReportData): Promise<Workbook> {
     data.trucks,
     (truck, cellOf) => {
       const status = cellOf("Case Status")
-      if (status) applyLook(status, CASE_STATUS_LOOK[truck.caseStatusLabel])
+      if (status) applyLook(status, sweepStatusLook(truck.sweepStatus))
       const severity = cellOf("Overall Severity")
       if (severity) applyLook(severity, SEVERITY_LOOK[truck.overallSeverity])
       const regressions = cellOf("New Regressions Count")
@@ -420,6 +434,8 @@ export async function buildPttWorkbook(data: PttReportData): Promise<Workbook> {
     faultColumns,
     data.faultRows,
     (row, cellOf) => {
+      const truckStatus = cellOf("Truck Status")
+      if (truckStatus) applyLook(truckStatus, sweepStatusLook(row.sweepStatus))
       const severity = cellOf("Severity")
       if (severity) applyLook(severity, SEVERITY_LOOK[row.severity])
       const status = cellOf("Reconciliation Status")

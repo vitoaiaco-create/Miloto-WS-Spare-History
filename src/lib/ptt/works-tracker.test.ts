@@ -88,7 +88,8 @@ describe("Works tracker data", () => {
     const pending = rowOf(data.rows, "MTL99")
     expect(pending).toMatchObject({
       trackerStatus: "PENDING",
-      closureOutcome: "Not Scanned",
+      closureOutcome: "Awaiting Baseline",
+      statusLabel: "PENDING - Awaiting Baseline",
       residualFaultCodes: "Pending baseline scan",
       beforePhotoDate: null,
       afterPhotoDate: null,
@@ -105,7 +106,8 @@ describe("Works tracker data", () => {
     const partial = rowOf(data.rows, "MTL07")
     expect(partial).toMatchObject({
       trackerStatus: "PARTIAL",
-      closureOutcome: "Fault Clearance Pending",
+      closureOutcome: "Awaiting After-Scan",
+      statusLabel: "PARTIAL - Awaiting After-Scan",
       residualFaultCodes: "Awaiting final photo",
       beforePhotoDate: "2026-11-25",
       afterPhotoDate: null,
@@ -122,7 +124,8 @@ describe("Works tracker data", () => {
     const mtl41 = rowOf(data.rows, "MTL41")
     expect(mtl41).toMatchObject({
       trackerStatus: "COMPLETE",
-      closureOutcome: "Residual Faults",
+      closureOutcome: "Outstanding (Action Required)",
+      statusLabel: "COMPLETE - Outstanding (Action Required)",
       clearedFaultsCount: 4,
       residualFaultsCount: 5,
       beforePhotoDate: "2026-11-20",
@@ -154,6 +157,7 @@ describe("Works tracker data", () => {
     expect(clean).toMatchObject({
       trackerStatus: "COMPLETE",
       closureOutcome: "Clean Closure",
+      statusLabel: "COMPLETE - Clean Closure",
       residualFaultCodes: "None - All actionable faults cleared",
       residualFaultsCount: 0,
       residualFaultItems: [],
@@ -300,7 +304,7 @@ describe("Works tracker data", () => {
     // Baseline 18 Nov / verification 22 Nov: both before the window.
     expect(rowOf(recent.rows, "MTL02")).toMatchObject({
       trackerStatus: "PENDING",
-      closureOutcome: "Not Scanned",
+      closureOutcome: "Awaiting Baseline",
       beforePhotoDate: null,
     })
 
@@ -389,9 +393,9 @@ describe("Works tracker data", () => {
     }
   })
 
-  it("marks PARTIAL trucks as Fault Clearance Pending", () => {
+  it("marks PARTIAL trucks as Awaiting After-Scan", () => {
     for (const row of data.rows.filter((r) => r.trackerStatus === "PARTIAL")) {
-      expect(row.closureOutcome).toBe("Fault Clearance Pending")
+      expect(row.closureOutcome).toBe("Awaiting After-Scan")
     }
   })
 })
@@ -521,7 +525,10 @@ describe("Works tracker PDF", () => {
       "Awaiting final photo",
       "None - All actionable faults cleared",
       "Clean Closure",
-      "Fault Clearance",
+      "Awaiting After-Scan",
+      "Awaiting Baseline",
+      // jsPDF escapes parentheses in the text stream: match the plain word.
+      "Outstanding",
       "Order: By Status",
     ]) {
       expect(source).toContain(label)
@@ -753,7 +760,7 @@ describe("Works tracker Excel workbook", () => {
     const mtl41 = rows.get("MTL41")
     expect(mtl41).toMatchObject({
       "Tracker Status": "COMPLETE",
-      "Closure Outcome": "Residual Faults",
+      "Closure Outcome": "Outstanding (Action Required)",
       "Before Photo Date": "2026-11-20",
       "After Photo Date": "2026-11-24",
       "Turnaround / Open Days": 4,
@@ -777,7 +784,7 @@ describe("Works tracker Excel workbook", () => {
     expect(text(rows.get("MTL07")?.["Cleared Fault Codes"])).toBe("")
     expect(rows.get("MTL07")).toMatchObject({
       "Tracker Status": "PARTIAL",
-      "Closure Outcome": "Fault Clearance Pending",
+      "Closure Outcome": "Awaiting After-Scan",
       "Residual Fault Codes": "Awaiting final photo",
       "Turnaround / Open Days": 1,
     })
@@ -796,9 +803,10 @@ describe("Works tracker Excel workbook", () => {
     expect(argb(3, 3)).toBe("FFD1FAE5") // COMPLETE green
     expect(argb(4, 3)).toBe("FFFDE68A") // PARTIAL amber
     expect(argb(5, 3)).toBe("FFF3F4F6") // PENDING soft grey
-    expect(argb(3, 4)).toBe("FFFECACA") // Residual Faults soft red
+    expect(argb(3, 4)).toBe("FFFED7AA") // Outstanding (Action Required) orange
     expect(argb(2, 4)).toBe("FFD1FAE5") // Clean Closure green
-    expect(argb(4, 4)).toBe("FFFDE68A") // Fault Clearance Pending amber
+    expect(argb(4, 4)).toBe("FFFDE68A") // Awaiting After-Scan amber
+    expect(argb(5, 4)).toBe("FFF3F4F6") // Awaiting Baseline soft grey
     // No red fill is left on the count / fault code cells.
     for (const column of [8, 9, 10, 11, 12]) {
       expect(argb(3, column)).toBeUndefined()
@@ -875,10 +883,14 @@ describe("Works tracker Excel workbook", () => {
     expectFormula("Partial", /^COUNTIF\(.*"PARTIAL"\)$/, 1)
     expectFormula("Pending", /^COUNTIF\(.*"PENDING"\)$/, 1)
     expectFormula("% Complete", /^IF\(B\d+=0,0,ROUND\(B\d+\/B\d+,3\)\)$/, 0.5)
-    expectFormula("Clean Closures", /^COUNTIFS\(.*"COMPLETE".*\$J\$2:\$J\$5,0\)$/, 1)
+    expectFormula(
+      "Clean Closures",
+      /^COUNTIFS\(.*"COMPLETE".*\$D\$2:\$D\$5,"Clean Closure"\)$/,
+      1
+    )
     expectFormula(
       "Complete with Residual Faults",
-      /^COUNTIFS\(.*"COMPLETE".*">0"\)$/,
+      /^COUNTIFS\(.*"COMPLETE".*"Unresolved \(No Progress\)"\)\+COUNTIFS\(.*"COMPLETE".*"Outstanding \(Action Required\)"\)$/,
       1
     )
     expectFormula("Total Cleared Faults", /^SUM\('Works Tracker'!\$I\$2:\$I\$5\)$/, 5)

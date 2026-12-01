@@ -101,7 +101,7 @@ describe("date range: BASELINE_DATE (default) vs ANY_ACTIVITY", () => {
     expect(fleetIds(data)).toEqual(["MTL07", "MTL30"])
     const verified = data.trucks.find((truck) => truck.fleetId === "MTL30")
     expect(verified?.baselineDate).toBe("2026-11-24")
-    expect(verified?.caseStatusLabel).toBe("NO PROGRESS")
+    expect(verified?.statusLabel).toBe("COMPLETE - Unresolved (No Progress)")
   })
 
   it("applies to every scope", () => {

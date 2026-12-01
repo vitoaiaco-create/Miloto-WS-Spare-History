@@ -362,7 +362,10 @@ export function DiagnosticsWorkspace({
         <TabsContent value="coverage" keepMounted>
           <FleetCoverageView
             rosterFleetIds={rosterFleetIds}
+            rosterTrucks={rosterTrucks}
             sessions={sessions}
+            ledger={ledger}
+            exceptions={exceptions}
             onViewDirective={openDirective}
             onScanTruck={startScan}
             onSessionDeleted={handleSessionDeleted}

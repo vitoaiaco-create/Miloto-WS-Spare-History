@@ -64,7 +64,7 @@ describe("report data: CLOSED (ACCEPTED RESIDUALS)", () => {
   it("labels the truck and carries the closure audit", () => {
     expect(truck).toMatchObject({
       caseStatus: "CLOSED_ACCEPTED_RESIDUALS",
-      caseStatusLabel: "CLOSED (ACCEPTED RESIDUALS)",
+      statusLabel: "COMPLETE - Closed (Accepted Residuals)",
       closureReasonLabel: REASON,
       closureNote: NOTE,
       closedDate: "2026-11-25",
@@ -120,7 +120,7 @@ describe("report PDFs and Excel: closure visibility", () => {
       })
     })
     const text = cells.join("\n")
-    expect(text).toContain("CLOSED (ACCEPTED RESIDUALS)")
+    expect(text).toContain("COMPLETE - Closed (Accepted Residuals)")
     expect(text).toContain(REASON)
     expect(text).toContain(NOTE)
   })

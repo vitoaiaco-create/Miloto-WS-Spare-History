@@ -4,7 +4,6 @@ import {
   GREEN_DARK,
   INK,
   MUTED,
-  RED_DARK,
   drawFooters,
   drawHeaderBlock,
   drawKpiStrip,
@@ -12,6 +11,7 @@ import {
   highlightedKpi,
   mutedLine,
   newDoc,
+  sweepStatusLines,
   wrapLines,
   type PttPdfResult,
   type Rgb,
@@ -24,10 +24,9 @@ import {
   describeWorksTrackerOrder,
   pttWorksTrackerFileName,
   type WorksTrackerData,
-  type WorksTrackerOutcome,
   type WorksTrackerRow,
-  type WorksTrackerStatus,
 } from "./works-tracker-data"
+import { sweepStatusOf } from "./sweep-status"
 
 // Standalone landscape PDF of the Fleet Diagnostic Works Tracker. Same
 // branding and the same purpose-built rich-table renderer as the Executive
@@ -52,21 +51,6 @@ export const WORKS_TRACKER_PDF_HEADERS = [
 /** Muted placeholder for a cell with nothing to show. */
 const DASH = "-"
 
-const STATUS_BADGE_FILL: Record<WorksTrackerStatus, Rgb> = {
-  COMPLETE: [22, 163, 74],
-  PARTIAL: [217, 119, 6],
-  PENDING: [100, 116, 139],
-}
-
-const OUTCOME_COLOR: Record<WorksTrackerOutcome, Rgb> = {
-  "Clean Closure": GREEN_DARK,
-  "Closed (Accepted Residuals)": [15, 118, 110],
-  "Residual Faults": RED_DARK,
-  "No Progress": RED_DARK,
-  "Fault Clearance Pending": [146, 64, 14],
-  "Not Scanned": MUTED,
-}
-
 const INK_STYLE = { font: "normal", size: 7, color: INK } as const
 
 function fleetCell(doc: jsPDF, row: WorksTrackerRow, width: number): RichLine[] {
@@ -87,36 +71,9 @@ function fleetCell(doc: jsPDF, row: WorksTrackerRow, width: number): RichLine[] 
   ]
 }
 
-/** Status pill stacked above the closure outcome label. */
+/** Unified status pill stacked above the outcome (same as the Directives). */
 function statusCell(doc: jsPDF, row: WorksTrackerRow, width: number): RichLine[] {
-  return [
-    ...wrapLines(
-      doc,
-      row.trackerStatus,
-      {
-        font: "bold",
-        size: 6.4,
-        color: [255, 255, 255],
-        bg: STATUS_BADGE_FILL[row.trackerStatus],
-        badge: true,
-        inset: 1.3,
-        padTop: 0.7,
-        padBottom: 0.7,
-      },
-      width
-    ),
-    ...wrapLines(
-      doc,
-      row.closureOutcome,
-      {
-        font: "bold",
-        size: 6.8,
-        color: OUTCOME_COLOR[row.closureOutcome],
-        gapBefore: 1.4,
-      },
-      width
-    ),
-  ]
+  return sweepStatusLines(doc, sweepStatusOf(row.closureOutcome), width)
 }
 
 /** `Before: <date>` / `After: <date or ->`, or a muted dash when PENDING. */

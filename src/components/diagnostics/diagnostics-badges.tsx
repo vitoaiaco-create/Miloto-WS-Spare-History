@@ -1,4 +1,10 @@
 import { Badge } from "@/components/ui/badge"
+import {
+  SWEEP_PRIMARY_TONE,
+  SWEEP_STATUS_TONE,
+  type SweepStatus,
+  type SweepTone,
+} from "@/lib/ptt/sweep-status"
 import { cn } from "@/lib/utils"
 
 // Shared severity / status / generation visuals for the Fleet Diagnostics
@@ -129,5 +135,51 @@ export function FaultCountPills({
         </Badge>
       ))}
     </div>
+  )
+}
+
+// Unified sweep / handover status: the same words and colour family as the
+// Works Tracker, the Executive Directives, the Fault Report and both workbooks.
+export const SWEEP_TONE_CLASSES: Record<SweepTone, string> = {
+  gray: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
+  amber:
+    "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300",
+  red: "bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300",
+  orange:
+    "bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300",
+  teal: "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300",
+  green:
+    "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300",
+}
+
+/** Primary (`PENDING` / `PARTIAL` / `COMPLETE`) + outcome badges. */
+export function SweepStatusBadge({
+  status,
+  className,
+}: {
+  status: SweepStatus
+  className?: string
+}) {
+  return (
+    <span
+      className={cn("inline-flex items-center gap-1", className)}
+      title={status.label}
+    >
+      <Badge
+        variant="secondary"
+        className={cn(
+          "font-semibold",
+          SWEEP_TONE_CLASSES[SWEEP_PRIMARY_TONE[status.primary]]
+        )}
+      >
+        {status.primary}
+      </Badge>
+      <Badge
+        variant="secondary"
+        className={SWEEP_TONE_CLASSES[SWEEP_STATUS_TONE[status.outcome]]}
+      >
+        {status.outcome}
+      </Badge>
+    </span>
   )
 }

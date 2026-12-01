@@ -87,7 +87,7 @@ describe("buildPttReportData - MTL41 (FH V3) before / after", () => {
   })
 
   it("exposes the forensic audit, directive and case status", () => {
-    expect(truck.caseStatusLabel).toBe("PARTIAL / BLOCKED")
+    expect(truck.statusLabel).toBe("COMPLETE - Outstanding (Action Required)")
     expect(truck.isVerified).toBe(true)
     expect(truck.baselineDate).toBe("2026-11-20")
     expect(truck.lastVerifiedDate).toBe("2026-11-24")
@@ -218,7 +218,7 @@ describe("buildPttReportData - baseline-only truck", () => {
     expect(truck.clearedFaultCodes).toEqual([AWAITING_VERIFICATION_TEXT])
     expect(truck.lastVerifiedDate).toBe("")
     expect(truck.verdictHeadline).toBe("")
-    expect(truck.caseStatusLabel).toBe("OPEN")
+    expect(truck.statusLabel).toBe("PARTIAL - Awaiting After-Scan")
   })
 
   it("lists the actionable baseline faults, re-tiered by the severity engine", () => {
@@ -248,7 +248,7 @@ describe("buildPttReportData - verified truck states", () => {
       NOW
     )
     const truck = truckOf(data, "MTL02")
-    expect(truck.caseStatusLabel).toBe("VERIFIED CLOSED")
+    expect(truck.statusLabel).toBe("COMPLETE - Clean Closure")
     expect(truck.outstandingCount).toBe(0)
     expect(truck.outstandingFaultCodes).toEqual([ALL_CLEARED_TEXT])
     expect(truck.clearedCount).toBe(2)
@@ -291,7 +291,7 @@ describe("buildPttReportData - verified truck states", () => {
       buildPttReportData(input([noProgress]), undefined, NOW),
       "MTL30"
     )
-    expect(truck.caseStatusLabel).toBe("NO PROGRESS")
+    expect(truck.statusLabel).toBe("COMPLETE - Unresolved (No Progress)")
     expect(truck.clearedFaultCodes).toEqual([NONE_CLEARED_TEXT])
     expect(truck.clearedCount).toBe(0)
     expect(truck.outstandingCount).toBe(1)

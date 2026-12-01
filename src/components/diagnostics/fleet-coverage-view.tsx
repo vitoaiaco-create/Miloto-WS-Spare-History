@@ -16,9 +16,8 @@ import {
   FaultCountPills,
   GenerationBadge,
   SeverityBadge,
-  WorkflowStatusBadge,
+  SweepStatusBadge,
 } from "@/components/diagnostics/diagnostics-badges"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   InputGroup,
@@ -32,11 +31,25 @@ import {
   latestSessionByFleet,
 } from "@/lib/ptt-diagnostics"
 import type { PttSessionWithRelations } from "@/lib/ptt-diagnostics-queries"
+import type {
+  PttReportExceptionRule,
+  PttReportLedgerRow,
+} from "@/lib/ptt/report-data"
+import {
+  SWEEP_OUTCOMES,
+  sweepStatusOf,
+  type SweepOutcome,
+  type SweepStatus,
+} from "@/lib/ptt/sweep-status"
+import {
+  buildWorksTrackerData,
+  type PttWorksTrackerRosterTruck,
+} from "@/lib/ptt/works-tracker-data"
 import { isBlockedWithAfterPhoto } from "@/lib/ptt/workshop-kpis"
 
 type FilterValue =
   | "all"
-  | "not_scanned"
+  | SweepOutcome
   | "critical"
   | "calibration"
   | "monitor"
@@ -46,7 +59,12 @@ type FilterValue =
 
 const FILTERS: { value: FilterValue; label: string }[] = [
   { value: "all", label: "All Trucks" },
-  { value: "not_scanned", label: "Not Yet Scanned" },
+  // One filter per unified sweep outcome (same words as every export).
+  ...SWEEP_OUTCOMES.map((outcome) => ({
+    value: outcome,
+    label:
+      outcome === "Awaiting Baseline" ? "Pending (Awaiting Baseline)" : outcome,
+  })),
   { value: "critical", label: "Critical" },
   { value: "calibration", label: "Calibration Only" },
   { value: "monitor", label: "Monitor" },
@@ -59,6 +77,8 @@ type CoverageRow = {
   fleetId: string
   latest: PttSessionWithRelations | null
   scanCount: number
+  /** The Works Tracker's unified status for this truck. */
+  sweep: SweepStatus
 }
 
 // Lower = shown first when sorting by severity.
@@ -83,8 +103,6 @@ function matchesFilter(row: CoverageRow, filter: FilterValue): boolean {
   switch (filter) {
     case "all":
       return true
-    case "not_scanned":
-      return row.latest === null
     case "critical":
       return severity === "CRITICAL"
     case "calibration":
@@ -103,18 +121,27 @@ function matchesFilter(row: CoverageRow, filter: FilterValue): boolean {
           hasVerificationScan: row.latest.verificationScans.length > 0,
         })
       )
+    default:
+      return row.sweep.outcome === filter
   }
 }
 
 export function FleetCoverageView({
   rosterFleetIds,
+  rosterTrucks,
   sessions,
+  ledger,
+  exceptions,
   onViewDirective,
   onScanTruck,
   onSessionDeleted,
 }: {
   rosterFleetIds: string[]
+  /** Active fleet with generation (the Works Tracker roster). */
+  rosterTrucks: readonly PttWorksTrackerRosterTruck[]
   sessions: PttSessionWithRelations[]
+  ledger: readonly PttReportLedgerRow[]
+  exceptions: readonly PttReportExceptionRule[]
   onViewDirective: (session: PttSessionWithRelations) => void
   onScanTruck: (fleetId: string) => void
   /** Called after a truck's latest scan was deleted; the parent syncs state. */
@@ -124,15 +151,35 @@ export function FleetCoverageView({
   const [filter, setFilter] = useState<FilterValue>("all")
   const [sortByFleetId, setSortByFleetId] = useState(false)
 
+  // Same engine as the Works Tracker export, so the badge can never disagree
+  // with the PDFs / workbooks.
+  const sweepByFleet = useMemo(() => {
+    const tracker = buildWorksTrackerData({
+      sessions,
+      ledger,
+      exceptions,
+      roster: rosterTrucks,
+    })
+    return new Map<string, SweepStatus>(
+      tracker.rows.map((row) => [row.fleetId, sweepStatusOf(row.closureOutcome)])
+    )
+  }, [sessions, ledger, exceptions, rosterTrucks])
+
   const rows = useMemo<CoverageRow[]>(() => {
     const latestByFleet = latestSessionByFleet(sessions)
     const counts = countSessionsByFleet(sessions)
-    return rosterFleetIds.map((fleetId) => ({
-      fleetId,
-      latest: latestByFleet.get(fleetId) ?? null,
-      scanCount: counts.get(fleetId) ?? 0,
-    }))
-  }, [rosterFleetIds, sessions])
+    return rosterFleetIds.map((fleetId) => {
+      const latest = latestByFleet.get(fleetId) ?? null
+      return {
+        fleetId,
+        latest,
+        scanCount: counts.get(fleetId) ?? 0,
+        sweep:
+          sweepByFleet.get(fleetId) ??
+          sweepStatusOf(latest ? "Awaiting After-Scan" : "Awaiting Baseline"),
+      }
+    })
+  }, [rosterFleetIds, sessions, sweepByFleet])
 
   const filterCounts = useMemo(() => {
     const counts = {} as Record<FilterValue, number>
@@ -252,16 +299,14 @@ function CoverageRowItem({
   onScanTruck: (fleetId: string) => void
   onSessionDeleted: (sessionId: number) => void
 }) {
-  const { fleetId, latest, scanCount } = row
+  const { fleetId, latest, scanCount, sweep } = row
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   if (!latest) {
     return (
       <li className="flex flex-wrap items-center gap-3 px-4 py-3">
         <span className="w-20 font-mono text-sm font-semibold">{fleetId}</span>
-        <Badge variant="outline" className="text-muted-foreground">
-          Not Scanned
-        </Badge>
+        <SweepStatusBadge status={sweep} />
         <Button
           size="sm"
           className="ml-auto"
@@ -285,7 +330,7 @@ function CoverageRowItem({
         monitorCount={latest.monitorCount}
         negligibleCount={latest.negligibleCount}
       />
-      <WorkflowStatusBadge status={latest.status} />
+      <SweepStatusBadge status={sweep} />
       <span className="text-xs text-muted-foreground">
         {format(latest.scannedAt, "dd MMM yyyy")}
         {scanCount > 1 && ` · ${scanCount} scans`}

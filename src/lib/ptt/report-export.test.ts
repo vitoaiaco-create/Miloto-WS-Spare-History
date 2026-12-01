@@ -218,7 +218,8 @@ describe("Excel workbook", () => {
       ...LEDGER_SHEET_HEADERS,
     ])
     expect(EXECUTIVE_SHEET_HEADERS).toHaveLength(18)
-    expect(FAULT_REGISTER_HEADERS).toHaveLength(14)
+    expect(FAULT_REGISTER_HEADERS).toHaveLength(15)
+    expect(FAULT_REGISTER_HEADERS[2]).toBe("Truck Status")
     expect(LEDGER_SHEET_HEADERS).toHaveLength(13)
   })
 
@@ -240,7 +241,7 @@ describe("Excel workbook", () => {
 
     const mtl41 = rows.find((row) => row["Fleet No."] === "MTL41")
     expect(mtl41).toBeDefined()
-    expect(mtl41?.["Case Status"]).toBe("PARTIAL / BLOCKED")
+    expect(mtl41?.["Case Status"]).toBe("COMPLETE - Outstanding (Action Required)")
     expect(mtl41?.["Cleared Count"]).toBe(4)
     expect(mtl41?.["Outstanding Count"]).toBe(5)
     expect(mtl41?.["New Regressions Count"]).toBe(1)
@@ -257,10 +258,10 @@ describe("Excel workbook", () => {
     expect(baseline?.["Cleared Fault Codes"]).toBe("Awaiting verification scan")
     expect(baseline?.["Last Verified Date"]).toBe("")
     expect(baseline?.["Forensic Verification Audit"]).toBe("")
-    expect(baseline?.["Case Status"]).toBe("OPEN")
+    expect(baseline?.["Case Status"]).toBe("PARTIAL - Awaiting After-Scan")
 
     const closed = rows.find((row) => row["Fleet No."] === "MTL02")
-    expect(closed?.["Case Status"]).toBe("VERIFIED CLOSED")
+    expect(closed?.["Case Status"]).toBe("COMPLETE - Clean Closure")
     expect(closed?.["Outstanding Fault Codes"]).toBe(
       "None \u2014 All actionable faults cleared"
     )
@@ -280,7 +281,7 @@ describe("Excel workbook", () => {
       rows.findIndex((row) => row["Fleet No."] === fleet) + 2
 
     expect(argb(rowOf("MTL02"), statusCol)).toBe("FFD1FAE5") // green
-    expect(argb(rowOf("MTL41"), statusCol)).toBe("FFFECACA") // soft red
+    expect(argb(rowOf("MTL41"), statusCol)).toBe("FFFED7AA") // orange (Outstanding)
     expect(argb(rowOf("MTL07"), statusCol)).toBe("FFFDE68A") // soft amber
     expect(argb(rowOf("MTL41"), regCol)).toBe("FFDC2626") // bold red
     expect(argb(rowOf("MTL07"), regCol)).toBeUndefined()
