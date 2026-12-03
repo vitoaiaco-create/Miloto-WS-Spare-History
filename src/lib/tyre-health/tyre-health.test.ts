@@ -1,0 +1,801 @@
+import { describe, expect, it } from "vitest"
+
+import {
+  parseMmSheets,
+  parseMovementPosition,
+  parseMovementSheets,
+  parseStrictDate,
+  parseTdm,
+  type CellPrimitive,
+  type SheetGrid,
+} from "./parsers"
+import {
+  analyzeVehicle,
+  planInterventionSync,
+  type TyreInterventionInput,
+  type TyreMovementInput,
+  type TyreReadingInput,
+  type VehicleAnalysis,
+} from "./rules"
+import type { TyreAssetType, TyreAxleKey } from "./constants"
+import { buildDispatchMessage, formatIsoDay } from "./messages"
+import { buildTyreHealthOverview, type TyreInterventionRow } from "./overview"
+import { buildTyreCheckSlipPdf, buildTyreWeeklyReportPdf } from "./report-pdf"
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const META_HEADERS = ["Fleet No", "Vehicle Type", "Bushes", "RowType", "DATE", "KM", "Driver"]
+
+function positionHeaders(from: number, to: number): string[] {
+  const headers: string[] = []
+  for (let p = from; p <= to; p++) headers.push(`P${p} IN`, `P${p} OUT`)
+  return headers
+}
+
+function grid(name: string, header: CellPrimitive[], rows: CellPrimitive[][]): SheetGrid {
+  return {
+    name,
+    rows: [
+      { rowNumber: 1, cells: header },
+      ...rows.map((cells, index) => ({ rowNumber: index + 2, cells })),
+    ],
+  }
+}
+
+/** One mm row: meta columns + IN/OUT pairs (same value for IN and OUT when a number). */
+function mmRow(
+  fleet: string,
+  date: CellPrimitive,
+  values: (number | [CellPrimitive, CellPrimitive] | null)[],
+  rowType = "mm",
+  vehicleType = "Volvo"
+): CellPrimitive[] {
+  const cells: CellPrimitive[] = [fleet, vehicleType, "EU", rowType, date, 120000, "J. Banda"]
+  for (const value of values) {
+    if (value === null) cells.push(null, null)
+    else if (typeof value === "number") cells.push(value, value)
+    else cells.push(value[0], value[1])
+  }
+  return cells
+}
+
+type Wheels = Record<number, number | [number, number]>
+
+function readingsAt(
+  fleetId: string,
+  assetType: TyreAssetType,
+  date: string,
+  wheels: Wheels
+): TyreReadingInput[] {
+  return Object.entries(wheels).map(([position, value]) => ({
+    fleetId,
+    assetType,
+    vehicleType: assetType === "TRUCK" ? "Volvo" : "D Trailer",
+    inspectionDate: date,
+    position: Number(position),
+    mmIn: typeof value === "number" ? value : value[0],
+    mmOut: typeof value === "number" ? value : value[1],
+  }))
+}
+
+function truckWheels(overrides: Wheels = {}, base = 12): Wheels {
+  const wheels: Wheels = {}
+  for (let p = 1; p <= 10; p++) wheels[p] = base
+  return { ...wheels, ...overrides }
+}
+
+function trailer12Wheels(overrides: Wheels = {}, base = 12): Wheels {
+  const wheels: Wheels = {}
+  for (let p = 11; p <= 22; p++) wheels[p] = base
+  return { ...wheels, ...overrides }
+}
+
+function trailer6Wheels(overrides: Wheels = {}, base = 12): Wheels {
+  const wheels: Wheels = {}
+  for (let p = 11; p <= 16; p++) wheels[p] = base
+  return { ...wheels, ...overrides }
+}
+
+function axle(analysis: VehicleAnalysis, key: TyreAxleKey) {
+  const state = analysis.axles.find((entry) => entry.key === key)
+  if (!state) throw new Error(`axle ${key} missing`)
+  return state
+}
+
+function codes(analysis: VehicleAnalysis, key: TyreAxleKey): string[] {
+  return axle(analysis, key).issues.map((issue) => `${issue.code}:${issue.severity}`)
+}
+
+function movement(partial: Partial<TyreMovementInput> & { movementDate: string }): TyreMovementInput {
+  return {
+    movementType: "Swap",
+    visualId: "V123",
+    fromFleet: null,
+    fromPosition: null,
+    toFleet: null,
+    toPosition: null,
+    ...partial,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Parsing
+// ---------------------------------------------------------------------------
+
+describe("parseStrictDate", () => {
+  it("parses DD.MM.YYYY as day-first", () => {
+    expect(parseStrictDate("02.11.2026")).toMatchObject({ kind: "ok", iso: "2026-11-02" })
+  })
+
+  it("never reads DD/MM/YYYY as US month-first", () => {
+    expect(parseStrictDate("02/11/2026")).toMatchObject({ kind: "ok", iso: "2026-11-02" })
+    expect(parseStrictDate("13/11/2026")).toMatchObject({ kind: "ok", iso: "2026-11-13" })
+  })
+
+  it("parses ISO dates, Excel date cells and Excel serials", () => {
+    expect(parseStrictDate("2026-11-25")).toMatchObject({ iso: "2026-11-25" })
+    expect(parseStrictDate(new Date(Date.UTC(2026, 10, 17)))).toMatchObject({ iso: "2026-11-17" })
+    const serial = (Date.UTC(2026, 10, 2) - Date.UTC(1899, 11, 30)) / 86_400_000
+    expect(parseStrictDate(serial)).toMatchObject({ kind: "ok", iso: "2026-11-02" })
+  })
+
+  it("rejects malformed values such as the float 27.202", () => {
+    expect(parseStrictDate(27.202)).toEqual({ kind: "invalid", raw: "27.202" })
+    expect(parseStrictDate("27.202")).toEqual({ kind: "invalid", raw: "27.202" })
+    expect(parseStrictDate("31.02.2026")).toMatchObject({ kind: "invalid" })
+    expect(parseStrictDate("next week")).toMatchObject({ kind: "invalid" })
+  })
+
+  it("treats empty cells as blank", () => {
+    expect(parseStrictDate(null)).toEqual({ kind: "blank" })
+    expect(parseStrictDate("   ")).toEqual({ kind: "blank" })
+  })
+})
+
+describe("parseMmSheets", () => {
+  const truckHeader = [...META_HEADERS, ...positionHeaders(1, 10)]
+  const trailerHeader = [...META_HEADERS, ...positionHeaders(11, 22)]
+
+  it("reads only RowType mm rows, skipping Brand rows and unrelated sheets", () => {
+    const result = parseMmSheets([
+      grid("Truck Entries", truckHeader, [
+        mmRow("mtl01 ", "Brand", Array(10).fill(null), "Brand"),
+        mmRow(" mtl01", "17.11.2026", Array(10).fill(12)),
+      ]),
+      grid("Summary", ["anything"], [["x"]]),
+    ])
+    expect(result.readings).toHaveLength(10)
+    expect(result.readings.every((r) => r.fleetId === "MTL01")).toBe(true)
+    expect(result.readings[0]).toMatchObject({
+      assetType: "TRUCK",
+      axleConfig: "TRUCK_10",
+      inspectionDate: "2026-11-17",
+      vehicleType: "Volvo",
+      bushesType: "EU",
+      km: 120000,
+      driver: "J. Banda",
+    })
+    expect(result.anomalies).toHaveLength(0)
+  })
+
+  it("keeps out-of-order rows (25 Nov above 17 Nov) and reports the max date", () => {
+    const result = parseMmSheets([
+      grid("Truck Entries", truckHeader, [
+        mmRow("MTL01", "25.11.2026", Array(10).fill(11)),
+        mmRow("MTL01", "17.11.2026", Array(10).fill(12)),
+      ]),
+    ])
+    expect(new Set(result.readings.map((r) => r.inspectionDate))).toEqual(
+      new Set(["2026-11-25", "2026-11-17"])
+    )
+    expect(result.maxRecordDate).toBe("2026-11-25")
+  })
+
+  it("quarantines an invalid DATE (27.202) without failing the upload", () => {
+    const result = parseMmSheets([
+      grid("Truck Entries", truckHeader, [
+        mmRow("MTL02", 27.202, Array(10).fill(12)),
+        mmRow("MTL02", "02.11.2026", Array(10).fill(12)),
+      ]),
+    ])
+    expect(result.readings).toHaveLength(10)
+    expect(result.anomalies).toEqual([
+      expect.objectContaining({
+        fleetId: "MTL02",
+        anomalyType: "INVALID_DATE",
+        rawValue: "27.202",
+        rowNumber: 2,
+      }),
+    ])
+    expect(result.rowsSkipped).toBe(1)
+  })
+
+  it("skips a blank DATE with empty mm cells silently", () => {
+    const result = parseMmSheets([
+      grid("Truck Entries", truckHeader, [mmRow("MTL03", null, Array(10).fill(null))]),
+    ])
+    expect(result.readings).toHaveLength(0)
+    expect(result.anomalies).toHaveLength(0)
+  })
+
+  it("quarantines an impossible 111 mm reading but keeps the other wheels", () => {
+    const values: (number | [CellPrimitive, CellPrimitive])[] = Array(10).fill(12)
+    values[4] = [111, 12]
+    const result = parseMmSheets([
+      grid("Truck Entries", truckHeader, [mmRow("MTL04", "02.11.2026", values)]),
+    ])
+    expect(result.readings).toHaveLength(9)
+    expect(result.readings.some((r) => r.position === 5)).toBe(false)
+    expect(result.anomalies).toEqual([
+      expect.objectContaining({ anomalyType: "IMPOSSIBLE_MM", rawValue: "P5 IN=111" }),
+    ])
+  })
+
+  it("auto-detects TRAILER_12 vs TRAILER_6 from P17..P22, ignoring the label", () => {
+    const six: (number | null)[] = [...Array(6).fill(12), ...Array(6).fill(null)]
+    const result = parseMmSheets([
+      grid("Trailer Entries", trailerHeader, [
+        // Labelled S Trailer but has readings on P17..P22 -> TRAILER_12.
+        mmRow("MT01", "02.11.2026", Array(12).fill(12), "mm", "S Trailer"),
+        // Labelled D Trailer but only P11..P16 -> TRAILER_6.
+        mmRow("MT02", "02.11.2026", six, "mm", "D Trailer"),
+      ]),
+    ])
+    const configOf = (fleet: string) =>
+      result.readings.find((r) => r.fleetId === fleet)?.axleConfig
+    expect(configOf("MT01")).toBe("TRAILER_12")
+    expect(configOf("MT02")).toBe("TRAILER_6")
+    expect(result.readings.filter((r) => r.fleetId === "MT02")).toHaveLength(6)
+  })
+
+  it("dedupes same-day rows per (fleet, date, position), keeping the last row", () => {
+    const result = parseMmSheets([
+      grid("Truck Entries", truckHeader, [
+        mmRow("MTL05", "02.11.2026", Array(10).fill(12)),
+        mmRow("MTL05", "02.11.2026", Array(10).fill(10)),
+      ]),
+    ])
+    expect(result.readings).toHaveLength(10)
+    expect(result.readings.every((r) => r.mmIn === 10)).toBe(true)
+  })
+
+  it("supports a two-row header (merged P1 over IN / OUT)", () => {
+    const top: CellPrimitive[] = [...META_HEADERS]
+    const sub: CellPrimitive[] = Array(META_HEADERS.length).fill(null)
+    for (let p = 1; p <= 10; p++) {
+      top.push(`P${p}`, null)
+      sub.push("IN", "OUT")
+    }
+    const sheet: SheetGrid = {
+      name: "Truck Entries",
+      rows: [
+        { rowNumber: 1, cells: top },
+        { rowNumber: 2, cells: sub },
+        { rowNumber: 3, cells: mmRow("MTL06", "02.11.2026", Array(10).fill([13, 11])) },
+      ],
+    }
+    const result = parseMmSheets([sheet])
+    expect(result.readings).toHaveLength(10)
+    expect(result.readings[0]).toMatchObject({ position: 1, mmIn: 13, mmOut: 11 })
+  })
+
+  it("never reads beyond column AK", () => {
+    const header = [...truckHeader]
+    const row = mmRow("MTL07", "02.11.2026", Array(10).fill(12))
+    // Junk at column AL (index 37) must be ignored.
+    header[37] = "P1 IN"
+    row[37] = 999
+    const result = parseMmSheets([grid("Truck Entries", header, [row])])
+    expect(result.anomalies).toHaveLength(0)
+    expect(result.readings.find((r) => r.position === 1)?.mmIn).toBe(12)
+  })
+})
+
+describe("parseMovementSheets", () => {
+  const header: CellPrimitive[] = [
+    "Date",
+    "Movement Type",
+    "Fleet No",
+    "Position",
+    "Fleet No",
+    "Position",
+    "Visual ID",
+    "Brand",
+    "Tyre Size",
+    "Tyre Pattern",
+    "TDM Inner",
+    "TDM Outer",
+  ]
+
+  it("trims fleets, maps duplicate Fleet No columns and parses TDM strings", () => {
+    const result = parseMovementSheets([
+      grid("Daily tyre movement updates", header, [
+        [
+          "02.11.2026",
+          "Swap",
+          " MT42 ",
+          "3",
+          "mt42",
+          4,
+          "v-100",
+          "Bridgestone",
+          "315/80R22.5",
+          "M729",
+          "10.4 mm",
+          "9,8",
+        ],
+      ]),
+    ])
+    expect(result.movements).toEqual([
+      expect.objectContaining({
+        fromFleet: "MT42",
+        fromPosition: 3,
+        toFleet: "MT42",
+        toPosition: 4,
+        visualId: "V-100",
+        tdmInner: 10.4,
+        tdmOuter: 9.8,
+      }),
+    ])
+    expect(result.maxRecordDate).toBe("2026-11-02")
+  })
+
+  it("ignores spare / storage positions and out-of-range numbers", () => {
+    expect(parseMovementPosition("S1", "MTL01")).toBeNull()
+    expect(parseMovementPosition("B2", "MT01")).toBeNull()
+    expect(parseMovementPosition("T2", "MT01")).toBeNull()
+    expect(parseMovementPosition(11, "MTL01")).toBeNull()
+    expect(parseMovementPosition(12, "MT01")).toBe(12)
+    expect(parseMovementPosition("10", "MTL01")).toBe(10)
+  })
+
+  it("dedupes identical rows from overlapping uploads", () => {
+    const row: CellPrimitive[] = ["02.11.2026", "Swap", "MT42", 3, "MT42", 4, "V1", null, null, null, null, null]
+    const result = parseMovementSheets([
+      grid("Daily tyre movement updates", header, [row, [...row]]),
+    ])
+    expect(result.movements).toHaveLength(1)
+  })
+
+  it("reads the real sheet: `Movement` is the timestamp, `Movement Type` the type", () => {
+    const realHeader: CellPrimitive[] = [
+      null,
+      "Movement",
+      "Movement Type",
+      "Fleet No",
+      "Position",
+      "Fleet No",
+      "Position",
+      "Visual Id",
+      "TDM Inner",
+      "TDM Outer",
+    ]
+    const result = parseMovementSheets([
+      grid("Daily tyre movement updates", realHeader, [
+        [null, "2026-11-02 11:00:36", "Swap", " MT42 ", 3, "MT42", 4, "v-200", "10.4 mm", "9.8 mm"],
+      ]),
+    ])
+    expect(result.warnings).toEqual([])
+    expect(result.rowsSkipped).toBe(0)
+    expect(result.movements).toEqual([
+      expect.objectContaining({
+        movementAt: new Date(Date.UTC(2026, 10, 2, 11, 0, 36)),
+        movementType: "Swap",
+        fromFleet: "MT42",
+        fromPosition: 3,
+        toFleet: "MT42",
+        toPosition: 4,
+        visualId: "V-200",
+        tdmInner: 10.4,
+        tdmOuter: 9.8,
+      }),
+    ])
+    expect(result.maxRecordDate).toBe("2026-11-02")
+  })
+
+  it("parses TDM values", () => {
+    expect(parseTdm("10.4 mm")).toBe(10.4)
+    expect(parseTdm("")).toBeNull()
+    expect(parseTdm("111")).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 2. Axle-isolated Red / Amber rules
+// ---------------------------------------------------------------------------
+
+describe("rules engine: static axle rules", () => {
+  const truck = (wheels: Wheels, date = "2026-11-17") =>
+    analyzeVehicle("MTL01", readingsAt("MTL01", "TRUCK", date, wheels), [], [])
+
+  it("leaves a healthy truck green", () => {
+    const analysis = truck(truckWheels())
+    expect(analysis.findings).toHaveLength(0)
+    expect(analysis.axles.map((a) => a.status)).toEqual(["GREEN", "GREEN", "GREEN"])
+  })
+
+  it("sorts readings chronologically regardless of input order", () => {
+    const readings = [
+      ...readingsAt("MTL01", "TRUCK", "2026-11-25", truckWheels({}, 9)),
+      ...readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({}, 12)),
+    ]
+    const analysis = analyzeVehicle("MTL01", readings, [], [])
+    expect(analysis.latestDate).toBe("2026-11-25")
+    expect(analysis.recentSnapshots.map((s) => s.date)).toEqual(["2026-11-17", "2026-11-25"])
+    // 12 -> 9 is a 3.0 mm drop (not a 3.0 mm rise).
+    expect(codes(analysis, "DRIVE_1")).toContain("DROP_SINGLE:RED")
+  })
+
+  it("flags a 1.0 mm dual-axle L-R gap AMBER and 2.0 mm RED", () => {
+    const amber = truck(truckWheels({ 5: 11, 6: 11 }))
+    expect(codes(amber, "DRIVE_1")).toEqual(["LR_GAP:AMBER"])
+    expect(amber.findings[0]).toMatchObject({ axleKey: "DRIVE_1", severity: "AMBER", routeTo: "WORKSHOP" })
+
+    const red = truck(truckWheels({ 9: 10, 10: 10 }))
+    expect(codes(red, "DRIVE_2")).toEqual(["LR_GAP:RED"])
+    // Axle isolation: the other axles stay green.
+    expect(axle(red, "DRIVE_1").status).toBe("GREEN")
+    expect(axle(red, "STEER").status).toBe("GREEN")
+  })
+
+  it("flags steer IN/OUT or L-R of 1.0 mm AMBER and 2.0 mm RED", () => {
+    expect(codes(truck(truckWheels({ 1: [12, 11] })), "STEER")).toContain("STEER_SCRUB:AMBER")
+    expect(codes(truck(truckWheels({ 1: 11, 2: 12 })), "STEER")).toEqual(["STEER_LR:AMBER"])
+    expect(codes(truck(truckWheels({ 2: [12, 10] })), "STEER")).toContain("STEER_SCRUB:RED")
+    expect(codes(truck(truckWheels({ 1: 10, 2: 12 })), "STEER")).toEqual(["STEER_LR:RED"])
+  })
+
+  it("applies the shoulder-scrub rules", () => {
+    // One tyre at 2.0 mm -> AMBER (L-R stays balanced: avg 12 vs 12).
+    expect(codes(truck(truckWheels({ 3: [13, 11] })), "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    // One tyre at 3.0 mm -> RED.
+    expect(codes(truck(truckWheels({ 3: [13.5, 10.5] })), "DRIVE_1")).toEqual(["SCRUB:RED"])
+    // Two tyres at 2.0 mm on the same axle -> RED.
+    expect(codes(truck(truckWheels({ 3: [13, 11], 5: [11, 13] })), "DRIVE_1")).toEqual([
+      "SCRUB_MULTI:RED",
+    ])
+  })
+
+  it("flags dual twin mismatch 2.0-2.9 AMBER and >= 3.0 RED", () => {
+    // P7 13 / P8 11 -> twin 2.0, left avg 12 = right avg 12.
+    expect(codes(truck(truckWheels({ 7: 13, 8: 11 })), "DRIVE_2")).toEqual(["TWIN_MISMATCH:AMBER"])
+    expect(codes(truck(truckWheels({ 7: 13.5, 8: 10.5 })), "DRIVE_2")).toEqual([
+      "TWIN_MISMATCH:RED",
+    ])
+  })
+
+  it("requires a 6-tyre trailer L-R Amber to persist on 2+ consecutive readings", () => {
+    const first = readingsAt("MT09", "TRAILER", "2026-11-02", trailer6Wheels({ 12: 11 }))
+    const once = analyzeVehicle("MT09", first, [], [])
+    expect(once.axleConfig).toBe("TRAILER_6")
+    expect(axle(once, "AXLE_1").status).toBe("GREEN")
+
+    const twice = analyzeVehicle(
+      "MT09",
+      [...first, ...readingsAt("MT09", "TRAILER", "2026-11-17", trailer6Wheels({ 11: 11.5, 12: 10.5 }, 11.5))],
+      [],
+      []
+    )
+    expect(codes(twice, "AXLE_1")).toEqual(["LR_GAP:AMBER"])
+
+    // A RED gap needs no persistence.
+    const red = analyzeVehicle(
+      "MT09",
+      readingsAt("MT09", "TRAILER", "2026-11-02", trailer6Wheels({ 14: 10 })),
+      [],
+      []
+    )
+    expect(codes(red, "AXLE_2")).toEqual(["LR_GAP:RED"])
+  })
+
+  it("flags unexplained single-trip drops (2.0 AMBER, 3.0 RED)", () => {
+    const drop = (to: number) =>
+      analyzeVehicle(
+        "MTL01",
+        [
+          ...readingsAt("MTL01", "TRUCK", "2026-11-02", truckWheels()),
+          ...readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({ 3: to, 4: to, 5: to, 6: to })),
+        ],
+        [],
+        []
+      )
+    expect(new Set(codes(drop(10), "DRIVE_1"))).toEqual(new Set(["DROP_SINGLE:AMBER"]))
+    expect(new Set(codes(drop(9), "DRIVE_1"))).toEqual(new Set(["DROP_SINGLE:RED"]))
+    expect(axle(drop(9), "STEER").status).toBe("GREEN")
+  })
+
+  it("flags a 30-day cumulative burn even when each trip is small", () => {
+    const steps: [string, number][] = [
+      ["2026-11-01", 13],
+      ["2026-11-10", 12],
+      ["2026-11-20", 11],
+      ["2026-11-28", 10],
+    ]
+    const readings = steps.flatMap(([date, value]) =>
+      readingsAt("MTL01", "TRUCK", date, truckWheels({ 7: value, 8: value, 9: value, 10: value }))
+    )
+    const analysis = analyzeVehicle("MTL01", readings, [], [])
+    const issue = axle(analysis, "DRIVE_2").issues[0]
+    expect(issue).toMatchObject({ code: "DROP_CUMULATIVE", severity: "RED", value: 3 })
+    expect(issue.message).toContain("2026-11-01")
+  })
+
+  it("ignores a single-visit bounce typo and reports it as a data check", () => {
+    const analysis = analyzeVehicle(
+      "MTL01",
+      [
+        ...readingsAt("MTL01", "TRUCK", "2026-10-01", truckWheels({}, 15)),
+        ...readingsAt("MTL01", "TRUCK", "2026-10-15", truckWheels({ 3: 10 }, 15)),
+        ...readingsAt("MTL01", "TRUCK", "2026-11-01", truckWheels({}, 15)),
+      ],
+      [],
+      []
+    )
+    expect(analysis.findings).toHaveLength(0)
+    expect(analysis.dataChecks).toEqual([
+      expect.objectContaining({ kind: "BOUNCE_TYPO", position: 3, date: "2026-10-15" }),
+    ])
+  })
+
+  it("reports an unlogged tread increase as a data check", () => {
+    const analysis = analyzeVehicle(
+      "MTL01",
+      [
+        ...readingsAt("MTL01", "TRUCK", "2026-11-01", truckWheels({ 1: 8, 2: 8 })),
+        ...readingsAt("MTL01", "TRUCK", "2026-11-20", truckWheels({ 1: 14, 2: 14 })),
+      ],
+      [],
+      []
+    )
+    expect(analysis.dataChecks.map((c) => `${c.kind}:${c.position}`)).toEqual([
+      "UNLOGGED_INCREASE:1",
+      "UNLOGGED_INCREASE:2",
+    ])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 3. Swap matching (drops AND increases, trailer offset)
+// ---------------------------------------------------------------------------
+
+describe("rules engine: swap matching", () => {
+  it("logs a balanced swap INCREASE (trailer mmPos = movPos + 10) to the Swap Log", () => {
+    const readings = [
+      ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels({ 13: 9 })),
+      ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels()),
+    ]
+    // Movement position 3 on a trailer is mm position P13.
+    const moves = [movement({ movementDate: "2026-11-16", toFleet: "MT05", toPosition: 3 })]
+    const analysis = analyzeVehicle("MT05", readings, moves, [])
+    expect(analysis.findings).toHaveLength(0)
+    expect(analysis.dataChecks).toHaveLength(0)
+    expect(analysis.swaps).toEqual([
+      expect.objectContaining({
+        position: 13,
+        direction: "UP",
+        delta: 3,
+        balancedAfter: true,
+        isLatest: true,
+        axleKey: "AXLE_1",
+      }),
+    ])
+    expect(analysis.wheels.find((w) => w.position === 13)?.status).toBe("SWAP")
+  })
+
+  it("logs a balanced swap DROP to the Swap Log without an unexplained-drop alert", () => {
+    const readings = [
+      ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels({ 11: 11.5, 12: 11.5, 13: 11, 14: 13 })),
+      ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels({ 11: 11.5, 12: 11.5, 13: 11, 14: 11 })),
+    ]
+    const moves = [
+      movement({ movementDate: "2026-11-01", fromFleet: "MT05", fromPosition: 4 }),
+    ]
+    const analysis = analyzeVehicle("MT05", readings, moves, [])
+    expect(axle(analysis, "AXLE_1").status).toBe("GREEN")
+    expect(analysis.swaps).toEqual([
+      expect.objectContaining({ position: 14, direction: "DOWN", delta: -2, balancedAfter: true }),
+    ])
+  })
+
+  it("keeps an imbalanced swap in the Action Queue routed to TYRE_BAY", () => {
+    const readings = [
+      ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels()),
+      ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels({ 17: 9 })),
+    ]
+    const moves = [movement({ movementDate: "2026-11-18", toFleet: "MT05", toPosition: 7 })]
+    const analysis = analyzeVehicle("MT05", readings, moves, [])
+    const finding = analysis.findings.find((f) => f.axleKey === "AXLE_2")
+    expect(finding).toMatchObject({
+      severity: "RED",
+      routeTo: "TYRE_BAY",
+      swapMismatch: true,
+    })
+    expect(finding?.summary.startsWith("SWAP MISMATCH — TYRE BAY")).toBe(true)
+    // The swapped wheel's drop is explained, so no DROP issue on P17.
+    expect(codes(analysis, "AXLE_2").some((code) => code.startsWith("DROP"))).toBe(false)
+    expect(analysis.swaps[0]).toMatchObject({ position: 17, balancedAfter: false })
+  })
+
+  it("only matches movements inside [prevDate - 1, currDate + 2]", () => {
+    const readings = [
+      ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels()),
+      ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels({ 17: 9, 18: 9, 21: 9, 22: 9 })),
+    ]
+    const late = [movement({ movementDate: "2026-11-20", toFleet: "MT05", toPosition: 7 })]
+    const analysis = analyzeVehicle("MT05", readings, late, [])
+    expect(analysis.swaps).toHaveLength(0)
+    expect(codes(analysis, "AXLE_2")).toContain("DROP_SINGLE:RED")
+  })
+
+  it("does not apply the +10 offset to trucks", () => {
+    const readings = [
+      ...readingsAt("MTL01", "TRUCK", "2026-11-02", truckWheels({ 3: 9 })),
+      ...readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels()),
+    ]
+    const moves = [movement({ movementDate: "2026-11-10", toFleet: "MTL01", toPosition: 3 })]
+    const analysis = analyzeVehicle("MTL01", readings, moves, [])
+    expect(analysis.swaps.map((s) => s.position)).toEqual([3])
+    expect(analysis.dataChecks).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 4. Baseline reset after RESOLVED
+// ---------------------------------------------------------------------------
+
+describe("rules engine: baseline reset", () => {
+  const history = [
+    ...readingsAt("MTL01", "TRUCK", "2026-10-01", truckWheels({}, 14)),
+    ...readingsAt("MTL01", "TRUCK", "2026-11-10", truckWheels({ 3: 11, 4: 11, 5: 11, 6: 11 }, 14)),
+  ]
+  const resolved: TyreInterventionInput = {
+    id: 1,
+    fleetId: "MTL01",
+    axleKey: "DRIVE_1",
+    status: "RESOLVED",
+    baselineResetDate: "2026-11-10",
+  }
+
+  it("flags the axle before it is resolved", () => {
+    expect(codes(analyzeVehicle("MTL01", history, [], []), "DRIVE_1")).toContain("DROP_SINGLE:RED")
+  })
+
+  it("clears the axle once RESOLVED with a baseline on the latest inspection", () => {
+    const analysis = analyzeVehicle("MTL01", history, [], [resolved])
+    expect(axle(analysis, "DRIVE_1").status).toBe("GREEN")
+    expect(axle(analysis, "DRIVE_1").baselineResetDate).toBe("2026-11-10")
+    expect(analysis.findings).toHaveLength(0)
+  })
+
+  it("only measures drops from readings after the baseline", () => {
+    const later = [
+      ...history,
+      ...readingsAt("MTL01", "TRUCK", "2026-11-20", truckWheels({ 3: 10.5, 4: 10.5, 5: 10.5, 6: 10.5 }, 14)),
+    ]
+    const analysis = analyzeVehicle("MTL01", later, [], [resolved])
+    expect(axle(analysis, "DRIVE_1").status).toBe("GREEN")
+  })
+
+  it("re-flags if a post-reset reading is imbalanced again", () => {
+    const later = [
+      ...history,
+      ...readingsAt("MTL01", "TRUCK", "2026-11-20", truckWheels({ 5: 11, 6: 11 }, 14)),
+    ]
+    expect(codes(analyzeVehicle("MTL01", later, [], [resolved]), "DRIVE_1")).toContain("LR_GAP:RED")
+  })
+
+  it("ignores a baseline on another axle or an unresolved intervention", () => {
+    const other: TyreInterventionInput = { ...resolved, axleKey: "DRIVE_2" }
+    const open: TyreInterventionInput = { ...resolved, status: "IN_WORKSHOP" }
+    expect(axle(analyzeVehicle("MTL01", history, [], [other, open]), "DRIVE_1").status).toBe("RED")
+  })
+})
+
+describe("planInterventionSync", () => {
+  it("creates new findings, refreshes active rows and auto-resolves cleared OPEN rows", () => {
+    const analysis = analyzeVehicle(
+      "MTL01",
+      readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({ 5: 10, 6: 10, 9: 10, 10: 10 })),
+      [],
+      []
+    )
+    const plan = planInterventionSync(analysis.findings, [
+      { id: 7, fleetId: "MTL01", axleKey: "DRIVE_2", status: "IN_WORKSHOP" },
+      { id: 8, fleetId: "MTL01", axleKey: "STEER", status: "OPEN" },
+      { id: 9, fleetId: "MTL02", axleKey: "STEER", status: "IN_TYRE_BAY" },
+    ])
+    expect(plan.create.map((f) => f.axleKey)).toEqual(["DRIVE_1"])
+    expect(plan.refresh.map((r) => r.id)).toEqual([7])
+    expect(plan.autoResolve).toEqual([8])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 5. Overview, hand-over message and PDFs
+// ---------------------------------------------------------------------------
+
+describe("overview, messages and PDFs", () => {
+  const now = new Date(Date.UTC(2026, 11, 3, 10))
+  const truck = analyzeVehicle(
+    "MTL01",
+    readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({ 5: 10, 6: 10, 7: 13, 8: 11 })),
+    [],
+    []
+  )
+  const intervention = (partial: Partial<TyreInterventionRow>): TyreInterventionRow => ({
+    id: 1,
+    fleetId: "MTL01",
+    assetType: "TRUCK",
+    axleKey: "DRIVE_1",
+    routeTo: "WORKSHOP",
+    severity: "RED",
+    status: "IN_WORKSHOP",
+    issueSummary: "Drive 1 gap",
+    dispatchedAt: "2026-11-28T08:00:00.000Z",
+    resolvedAt: null,
+    resolutionNote: null,
+    baselineResetDate: null,
+    createdAt: "2026-11-25T08:00:00.000Z",
+    ...partial,
+  })
+  const overview = buildTyreHealthOverview({
+    now,
+    vehicles: [truck],
+    interventions: [
+      intervention({}),
+      intervention({
+        id: 2,
+        axleKey: "STEER",
+        status: "RESOLVED",
+        resolvedAt: "2026-12-01T09:00:00.000Z",
+        resolutionNote: "Alignment set",
+        baselineResetDate: "2026-11-17",
+      }),
+    ],
+    anomalies: [],
+    syncedThrough: { mmFile: "2026-11-17", movements: "2026-11-30" },
+  })
+
+  it("builds the KPI strip and the sorted queue with days open", () => {
+    expect(overview.kpis).toEqual({ pullNow: 1, monitor: 1, inWorkshopOrBay: 1, resolvedThisMonth: 1 })
+    expect(overview.queue.map((row) => `${row.axleKey}:${row.severity}`)).toEqual([
+      "DRIVE_1:RED",
+      "DRIVE_2:AMBER",
+    ])
+    expect(overview.queue[0]).toMatchObject({ interventionStatus: "IN_WORKSHOP", daysOpen: 8 })
+    expect(overview.queue[1]).toMatchObject({ interventionStatus: null, daysOpen: 16 })
+  })
+
+  it("writes a crisp 2-line WhatsApp hand-over", () => {
+    const message = buildDispatchMessage(
+      {
+        fleetId: "MTL01",
+        axleLabel: "Drive 1",
+        severity: "RED",
+        issueSummary: "Drive 1 L-R gap 2.0 mm",
+        latestDate: "2026-11-17",
+      },
+      "TYRE_BAY"
+    )
+    const lines = message.split(/\n/)
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain("PULL NOW")
+    expect(lines[0]).toContain("MTL01 Drive 1")
+    expect(lines[0]).toContain("Tyre Bay")
+    expect(lines[1]).toBe("Drive 1 L-R gap 2.0 mm | mm check 17 Nov 2026")
+    expect(formatIsoDay(null)).toBe("—")
+  })
+
+  it("renders the weekly report and the check slip", () => {
+    const weekly = buildTyreWeeklyReportPdf(overview, now)
+    expect(weekly.fileName).toBe("Tyre_Tread_Health_Weekly_2026-12-03.pdf")
+    expect(weekly.pageCount).toBeGreaterThanOrEqual(1)
+    expect(weekly.buffer.byteLength).toBeGreaterThan(1000)
+
+    const slip = buildTyreCheckSlipPdf(truck, now)
+    expect(slip.fileName).toBe("Tyre_Check_Slip_MTL01_2026-12-03.pdf")
+    expect(slip.pageCount).toBeGreaterThanOrEqual(1)
+  })
+})

@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import {
   BarChart3,
+  CircleGauge,
   ClipboardCheck,
   Droplets,
   Gavel,
@@ -234,6 +235,28 @@ export default async function Home() {
                     <CardDescription className="text-sm leading-relaxed">
                       Volvo PTT fault triage, Computer-First SOP directives
                       &amp; fleet scan coverage. Admins only.
+                    </CardDescription>
+                  </CardContent>
+                </Card>
+              </Link>
+            )}
+
+            {!isOilsOnly && isAdmin && (
+              <Link href="/tyre-tread-health">
+                <Card className="h-full transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-900">
+                  <CardHeader>
+                    <CircleGauge
+                      className="mb-2 size-6 text-foreground"
+                      strokeWidth={1.75}
+                    />
+                    <CardTitle className="text-lg">
+                      Tyre Tread Health &amp; Balance
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <CardDescription className="text-sm leading-relaxed">
+                      Axle balance, twin pairing &amp; wear triage from the mm
+                      File and tyre movements. Admins only.
                     </CardDescription>
                   </CardContent>
                 </Card>

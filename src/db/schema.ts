@@ -56,6 +56,16 @@ import type {
   PttScanRole,
 } from "../lib/ptt/constants";
 import type { PttVerificationAudit } from "../lib/ptt/verification-audit-schema";
+import type {
+  TyreAnomalyType,
+  TyreAssetType,
+  TyreAxleConfig,
+  TyreAxleKey,
+  TyreInterventionStatus,
+  TyreRoute,
+  TyreSeverity,
+  TyreUploadFileType,
+} from "../lib/tyre-health/constants";
 
 // Heavy transport units (e.g. prime movers, trailers) in the fleet.
 export const assetsTable = pgTable("assets", {
@@ -988,3 +998,160 @@ export const pttApprovedExceptionsTable = pgTable(
     ),
   ]
 );
+
+// ---------------------------------------------------------------------------
+// Tyre Tread Health & Balance (src/lib/tyre-health). Strictly rule-based.
+// ---------------------------------------------------------------------------
+
+// One row per (fleet, inspection date, wheel position) from the director's
+// monthly `mm File`. Re-uploading a file upserts on the unique key, so the
+// history only ever grows. Positions: 1..10 trucks, 11..22 trailers.
+export const tyreMmInspectionsTable = pgTable(
+  "tyre_mm_inspections",
+  {
+    id: serial("id").primaryKey(),
+    fleetId: text("fleet_id").notNull(),
+    assetType: text("asset_type").$type<TyreAssetType>().notNull(),
+    vehicleType: text("vehicle_type").notNull().default(""),
+    axleConfig: text("axle_config").$type<TyreAxleConfig>().notNull(),
+    bushesType: text("bushes_type"),
+    inspectionDate: date("inspection_date").notNull(),
+    position: integer("position").notNull(),
+    mmIn: real("mm_in").notNull(),
+    mmOut: real("mm_out").notNull(),
+    km: integer("km"),
+    driver: text("driver"),
+    sourceFile: text("source_file").notNull(),
+    uploadedAt: timestamp("uploaded_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("tyre_mm_inspections_fleet_date_position_idx").on(
+      table.fleetId,
+      table.inspectionDate,
+      table.position
+    ),
+    index("tyre_mm_inspections_date_idx").on(table.inspectionDate),
+    check(
+      "tyre_mm_inspections_position_range",
+      sql`${table.position} between 1 and 22`
+    ),
+    check(
+      "tyre_mm_inspections_mm_range",
+      sql`${table.mmIn} between 0 and 25 and ${table.mmOut} between 0 and 25`
+    ),
+  ]
+);
+
+// Incremental log from `Consolidated tyre movements.xlsx`. Positions are the
+// movement file's own numbering (trucks 1..10, trailers 1..12); spare/storage
+// slots are stored as null. The COALESCE unique index makes overlapping
+// uploads idempotent even when a side of the movement is empty.
+export const tyreMovementsTable = pgTable(
+  "tyre_movements",
+  {
+    id: serial("id").primaryKey(),
+    movementAt: timestamp("movement_at").notNull(),
+    movementType: text("movement_type").notNull(),
+    fromFleet: text("from_fleet"),
+    fromPosition: integer("from_position"),
+    toFleet: text("to_fleet"),
+    toPosition: integer("to_position"),
+    visualId: text("visual_id").notNull(),
+    brand: text("brand"),
+    tyreSize: text("tyre_size"),
+    tyrePattern: text("tyre_pattern"),
+    tdmInner: real("tdm_inner"),
+    tdmOuter: real("tdm_outer"),
+    uploadedAt: timestamp("uploaded_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("tyre_movements_dedupe_idx").on(
+      table.movementAt,
+      table.visualId,
+      table.movementType,
+      sql`coalesce(${table.toFleet}, '')`,
+      sql`coalesce(${table.toPosition}, -1)`,
+      sql`coalesce(${table.fromFleet}, '')`,
+      sql`coalesce(${table.fromPosition}, -1)`
+    ),
+    index("tyre_movements_to_fleet_idx").on(table.toFleet),
+    index("tyre_movements_from_fleet_idx").on(table.fromFleet),
+  ]
+);
+
+// One row per flagged axle hand-over. Created OPEN by the post-upload sync,
+// moved to IN_WORKSHOP / IN_TYRE_BAY on dispatch and RESOLVED on "Mark Done",
+// which stamps `baselineResetDate` so the engine ignores pre-fix readings.
+export const tyreTreadInterventionsTable = pgTable(
+  "tyre_tread_interventions",
+  {
+    id: serial("id").primaryKey(),
+    fleetId: text("fleet_id").notNull(),
+    assetType: text("asset_type").$type<TyreAssetType>().notNull(),
+    axleKey: text("axle_key").$type<TyreAxleKey>().notNull(),
+    routeTo: text("route_to").$type<TyreRoute>().notNull(),
+    severity: text("severity").$type<TyreSeverity>().notNull(),
+    status: text("status")
+      .$type<TyreInterventionStatus>()
+      .notNull()
+      .default("OPEN"),
+    issueSummary: text("issue_summary").notNull(),
+    dispatchedAt: timestamp("dispatched_at"),
+    resolvedAt: timestamp("resolved_at"),
+    resolutionNote: text("resolution_note"),
+    baselineResetDate: date("baseline_reset_date"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("tyre_tread_interventions_fleet_axle_idx").on(
+      table.fleetId,
+      table.axleKey
+    ),
+    index("tyre_tread_interventions_status_idx").on(table.status),
+    // At most one active (not RESOLVED) intervention per axle.
+    uniqueIndex("tyre_tread_interventions_active_axle_idx")
+      .on(table.fleetId, table.axleKey)
+      .where(sql`${table.status} <> 'RESOLVED'`),
+  ]
+);
+
+// Quarantined rows: never imported as readings, shown in the Data Check tab.
+export const tyreDataAnomaliesTable = pgTable(
+  "tyre_data_anomalies",
+  {
+    id: serial("id").primaryKey(),
+    fleetId: text("fleet_id").notNull(),
+    assetType: text("asset_type").notNull(),
+    sourceFile: text("source_file").notNull(),
+    rowNumber: integer("row_number").notNull(),
+    anomalyType: text("anomaly_type").$type<TyreAnomalyType>().notNull(),
+    rawValue: text("raw_value").notNull(),
+    details: text("details").notNull(),
+    resolved: boolean("resolved").notNull().default(false),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    // Re-uploading the same file never duplicates its anomalies.
+    uniqueIndex("tyre_data_anomalies_dedupe_idx").on(
+      table.fleetId,
+      table.sourceFile,
+      table.rowNumber,
+      table.anomalyType,
+      table.rawValue
+    ),
+    index("tyre_data_anomalies_resolved_idx").on(table.resolved),
+  ]
+);
+
+// Audit trail of every upload; `maxRecordDate` drives the sync banner.
+export const tyreUploadLogsTable = pgTable("tyre_upload_logs", {
+  id: serial("id").primaryKey(),
+  fileType: text("file_type").$type<TyreUploadFileType>().notNull(),
+  fileName: text("file_name").notNull(),
+  rowsImported: integer("rows_imported").notNull(),
+  rowsSkipped: integer("rows_skipped").notNull(),
+  anomaliesCount: integer("anomalies_count").notNull(),
+  maxRecordDate: date("max_record_date"),
+  uploadedAt: timestamp("uploaded_at").notNull().defaultNow(),
+});
