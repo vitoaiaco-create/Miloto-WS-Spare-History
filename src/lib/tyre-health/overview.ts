@@ -8,7 +8,7 @@ import {
   type TyreRoute,
   type TyreSeverity,
 } from "./constants"
-import { daysBetweenIso, type SwapEvent, type VehicleAnalysis } from "./rules"
+import { daysBetweenIso, sortIssues, type SwapEvent, type VehicleAnalysis } from "./rules"
 
 // Pure, client-safe shaping of the engine output into the workspace's
 // overview (KPI strip, triage queue, swap log, data checks, report rows).
@@ -52,6 +52,8 @@ export type TyreQueueRow = {
   axleLabel: string
   severity: TyreSeverity
   issueSummary: string
+  /** Individual issue lines, worst first (rendered as bullets). */
+  issues: string[]
   routeTo: TyreRoute
   swapMismatch: boolean
   latestDate: string
@@ -130,6 +132,7 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
         axleLabel: finding.axleLabel,
         severity: finding.severity,
         issueSummary: finding.summary,
+        issues: sortIssues(finding.issues).map((issue) => issue.message),
         routeTo: active && active.status !== "OPEN" ? active.routeTo : finding.routeTo,
         swapMismatch: finding.swapMismatch,
         latestDate: finding.latestDate,

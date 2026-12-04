@@ -152,8 +152,10 @@ export function axleLabelOf(key: TyreAxleKey): string {
   }
 }
 
-export function routeLabelOf(route: TyreRoute): string {
-  return route === "TYRE_BAY" ? "Tyre Bay — Swap Mismatch" : "Workshop"
+/** `Workshop`, `Tyre Bay`, or `Tyre Bay · Swap Mismatch`. */
+export function routeLabelOf(route: TyreRoute, swapMismatch = false): string {
+  if (route === "WORKSHOP") return "Workshop"
+  return swapMismatch ? "Tyre Bay · Swap Mismatch" : "Tyre Bay"
 }
 
 export function interventionStatusLabelOf(

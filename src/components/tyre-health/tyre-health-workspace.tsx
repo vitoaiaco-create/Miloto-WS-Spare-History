@@ -1,7 +1,17 @@
 "use client"
 
 import { saveAs } from "file-saver"
-import { FileDownIcon, Loader2Icon, SearchIcon, XIcon } from "lucide-react"
+import {
+  CircleCheckIcon,
+  FileDownIcon,
+  Loader2Icon,
+  OctagonAlertIcon,
+  SearchIcon,
+  TriangleAlertIcon,
+  WrenchIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
 
@@ -27,8 +37,9 @@ import {
   normalizeTyreFleetId,
   routeLabelOf,
   type TyreAxleKey,
+  type TyreRoute,
 } from "@/lib/tyre-health/constants"
-import { formatIsoDay } from "@/lib/tyre-health/messages"
+import { formatIsoDay, formatShortDay, severityLabel } from "@/lib/tyre-health/messages"
 import type {
   TyreDataCheckRow,
   TyreHealthOverview,
@@ -38,6 +49,23 @@ import type { SwapEvent } from "@/lib/tyre-health/rules"
 import { cn } from "@/lib/utils"
 
 type TabValue = "red" | "amber" | "data" | "swaps"
+type Tone = "red" | "amber" | "blue" | "green" | "slate"
+
+const DOT: Record<Tone, string> = {
+  red: "bg-red-500",
+  amber: "bg-amber-500",
+  blue: "bg-blue-500",
+  green: "bg-emerald-500",
+  slate: "bg-zinc-400",
+}
+
+const TONE_TEXT: Record<Tone, string> = {
+  red: "text-red-600 dark:text-red-400",
+  amber: "text-amber-600 dark:text-amber-400",
+  blue: "text-blue-600 dark:text-blue-400",
+  green: "text-emerald-600 dark:text-emerald-400",
+  slate: "text-muted-foreground",
+}
 
 const DATA_KIND_LABEL: Record<TyreDataCheckRow["kind"], string> = {
   INVALID_DATE: "Invalid date",
@@ -46,35 +74,36 @@ const DATA_KIND_LABEL: Record<TyreDataCheckRow["kind"], string> = {
   UNLOGGED_INCREASE: "Unlogged swap?",
 }
 
+function Dot({ tone }: { tone: Tone }) {
+  return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[tone])} />
+}
+
 function KpiCard({
   label,
   value,
   detail,
   tone,
+  icon: Icon,
 }: {
   label: string
   value: number
   detail: string
-  tone: "red" | "amber" | "blue" | "green"
+  tone: Tone
+  icon: LucideIcon
 }) {
   return (
-    <Card size="sm">
-      <CardHeader>
-        <CardDescription>{label}</CardDescription>
-        <CardTitle
-          className={cn(
-            "text-3xl tabular-nums",
-            value > 0 && tone === "red" && "text-red-600 dark:text-red-400",
-            value > 0 && tone === "amber" && "text-amber-600 dark:text-amber-400",
-            value > 0 && tone === "blue" && "text-blue-600 dark:text-blue-400",
-            value > 0 && tone === "green" && "text-emerald-600 dark:text-emerald-400"
-          )}
-        >
+    <Card size="sm" className="min-w-0">
+      <CardHeader className="min-w-0">
+        <CardDescription className="flex min-w-0 items-center gap-1.5">
+          <Icon className={cn("size-4 shrink-0", TONE_TEXT[tone])} />
+          <span className="truncate">{label}</span>
+        </CardDescription>
+        <CardTitle className={cn("text-3xl tabular-nums", value > 0 && TONE_TEXT[tone])}>
           {value}
         </CardTitle>
       </CardHeader>
-      <CardContent>
-        <span className="text-xs text-muted-foreground">{detail}</span>
+      <CardContent className="min-w-0">
+        <span className="block truncate text-xs text-muted-foreground">{detail}</span>
       </CardContent>
     </Card>
   )
@@ -85,17 +114,56 @@ function SeverityBadge({ severity }: { severity: TyreQueueRow["severity"] }) {
     <Badge
       variant="outline"
       className={cn(
+        "gap-1.5",
         severity === "RED"
-          ? "border-red-500/60 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400"
-          : "border-amber-500/60 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400"
+          ? "border-red-500/60 text-red-700 dark:text-red-400"
+          : "border-amber-500/60 text-amber-700 dark:text-amber-400"
       )}
     >
-      {severity === "RED" ? "Red" : "Amber"}
+      <Dot tone={severity === "RED" ? "red" : "amber"} />
+      {severityLabel(severity)}
     </Badge>
   )
 }
 
-function ActionTable({
+function RouteLabel({ route, swapMismatch }: { route: TyreRoute; swapMismatch: boolean }) {
+  if (route === "TYRE_BAY" && swapMismatch) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1 text-sm">
+        Tyre Bay
+        <Badge variant="outline" className="border-blue-500/60 text-blue-700 dark:text-blue-400">
+          Swap Mismatch
+        </Badge>
+      </span>
+    )
+  }
+  return <span className="text-sm">{routeLabelOf(route, swapMismatch)}</span>
+}
+
+function IssueBullets({ issues, max = 2 }: { issues: string[]; max?: number }) {
+  const shown = issues.slice(0, max)
+  return (
+    <ul className="flex min-w-0 flex-col gap-0.5 text-sm">
+      {shown.map((issue) => (
+        <li key={issue} className="flex min-w-0 gap-1.5">
+          <span aria-hidden className="text-muted-foreground">
+            •
+          </span>
+          <span className="min-w-0 break-words">{issue}</span>
+        </li>
+      ))}
+      {issues.length > max ? (
+        <li className="pl-3 text-xs text-muted-foreground">+{issues.length - max} more</li>
+      ) : null}
+    </ul>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Action queue: table on md+, tappable cards below md
+// ---------------------------------------------------------------------------
+
+function ActionQueue({
   rows,
   emptyText,
   onOpen,
@@ -104,111 +172,184 @@ function ActionTable({
   emptyText: string
   onOpen: (row: TyreQueueRow) => void
 }) {
+  if (rows.length === 0) {
+    return <p className="py-10 text-center text-sm text-muted-foreground">{emptyText}</p>
+  }
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Asset &amp; Axle</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Plain-English Issue</TableHead>
-          <TableHead>Route To</TableHead>
-          <TableHead>Intervention Status</TableHead>
-          <TableHead className="text-right">Days Open</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.length === 0 ? (
-          <TableRow>
-            <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-              {emptyText}
-            </TableCell>
-          </TableRow>
-        ) : (
-          rows.map((row) => (
-            <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
-              <TableCell className="whitespace-nowrap">
-                <span className="font-mono font-semibold">{row.fleetId}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {row.axleLabel} · {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
-                </span>
-              </TableCell>
-              <TableCell>
-                <SeverityBadge severity={row.severity} />
-              </TableCell>
-              <TableCell className="max-w-md text-sm whitespace-normal">{row.issueSummary}</TableCell>
-              <TableCell className="whitespace-nowrap">
-                <span
-                  className={cn(
-                    "text-sm",
-                    row.routeTo === "TYRE_BAY" && "font-medium text-blue-700 dark:text-blue-400"
-                  )}
-                >
-                  {routeLabelOf(row.routeTo)}
-                </span>
-              </TableCell>
-              <TableCell className="whitespace-nowrap text-sm">
-                {interventionStatusLabelOf(row.interventionStatus)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">{row.daysOpen}</TableCell>
+    <>
+      <div className="hidden overflow-x-auto md:block">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Asset &amp; Axle</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Plain-English Issue</TableHead>
+              <TableHead>Route To</TableHead>
+              <TableHead>Intervention Status</TableHead>
+              <TableHead className="text-right">Days Open</TableHead>
             </TableRow>
-          ))
-        )}
-      </TableBody>
-    </Table>
-  )
-}
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
+                <TableCell className="align-top whitespace-nowrap">
+                  <span className="font-mono font-semibold">{row.fleetId}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {row.axleLabel} · {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
+                  </span>
+                </TableCell>
+                <TableCell className="align-top">
+                  <SeverityBadge severity={row.severity} />
+                </TableCell>
+                <TableCell className="max-w-md align-top whitespace-normal">
+                  <IssueBullets issues={row.issues} />
+                </TableCell>
+                <TableCell className="align-top whitespace-nowrap">
+                  <RouteLabel route={row.routeTo} swapMismatch={row.swapMismatch} />
+                </TableCell>
+                <TableCell className="align-top text-sm whitespace-nowrap">
+                  {interventionStatusLabelOf(row.interventionStatus)}
+                </TableCell>
+                <TableCell className="text-right align-top tabular-nums">{row.daysOpen}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
 
-function SwapLogTable({ rows, onOpen }: { rows: SwapEvent[]; onOpen: (swap: SwapEvent) => void }) {
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Asset &amp; Axle</TableHead>
-          <TableHead>Wheel</TableHead>
-          <TableHead>mm Change</TableHead>
-          <TableHead>Logged Movement</TableHead>
-          <TableHead>Inspections</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.length === 0 ? (
-          <TableRow>
-            <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-              No balanced swaps logged.
-            </TableCell>
-          </TableRow>
-        ) : (
-          rows.map((swap) => (
-            <TableRow
-              key={`${swap.fleetId}|${swap.position}|${swap.currDate}`}
-              className="cursor-pointer"
-              onClick={() => onOpen(swap)}
+      <ul className="flex flex-col divide-y md:hidden">
+        {rows.map((row) => (
+          <li key={row.key}>
+            <button
+              type="button"
+              onClick={() => onOpen(row)}
+              className="flex w-full min-w-0 flex-col gap-2 p-3 text-left transition-colors hover:bg-muted/50"
             >
-              <TableCell className="whitespace-nowrap">
-                <span className="font-mono font-semibold">{swap.fleetId}</span>
-                <span className="block text-xs text-muted-foreground">{swap.axleLabel}</span>
-              </TableCell>
-              <TableCell className="font-mono">P{swap.position}</TableCell>
-              <TableCell className="whitespace-nowrap font-mono text-blue-700 dark:text-blue-400">
-                {swap.direction === "UP" ? "↑" : "↓"} {swap.prevAvg.toFixed(1)} →{" "}
-                {swap.currAvg.toFixed(1)} ({swap.delta > 0 ? "+" : ""}
-                {swap.delta.toFixed(1)})
-              </TableCell>
-              <TableCell className="text-sm">
-                {swap.movementType} · {formatIsoDay(swap.movementDate)} · {swap.visualId}
-              </TableCell>
-              <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                {formatIsoDay(swap.prevDate)} → {formatIsoDay(swap.currDate)}
-              </TableCell>
-            </TableRow>
-          ))
-        )}
-      </TableBody>
-    </Table>
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="block font-mono font-bold">{row.fleetId}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {row.axleLabel} · {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <SeverityBadge severity={row.severity} />
+                  <span className="text-xs text-muted-foreground tabular-nums">{row.daysOpen}d</span>
+                </div>
+              </div>
+              <IssueBullets issues={row.issues} />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1">
+                  Route:{" "}
+                  <span
+                    className={cn(
+                      "font-medium text-foreground",
+                      row.swapMismatch && "text-blue-700 dark:text-blue-400"
+                    )}
+                  >
+                    {routeLabelOf(row.routeTo, row.swapMismatch)}
+                  </span>
+                </span>
+                <span>
+                  Status:{" "}
+                  <span className="font-medium text-foreground">
+                    {interventionStatusLabelOf(row.interventionStatus)}
+                  </span>
+                </span>
+              </div>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   )
 }
 
-function DataCheckTable({
+// ---------------------------------------------------------------------------
+// Swap log
+// ---------------------------------------------------------------------------
+
+function swapChange(swap: SwapEvent): string {
+  return `${swap.direction === "UP" ? "↑" : "↓"} ${swap.prevAvg.toFixed(1)} → ${swap.currAvg.toFixed(1)} (${swap.delta > 0 ? "+" : ""}${swap.delta.toFixed(1)})`
+}
+
+function SwapLog({ rows, onOpen }: { rows: SwapEvent[]; onOpen: (swap: SwapEvent) => void }) {
+  if (rows.length === 0) {
+    return <p className="py-10 text-center text-sm text-muted-foreground">No balanced swaps logged.</p>
+  }
+  const key = (swap: SwapEvent) => `${swap.fleetId}|${swap.position}|${swap.currDate}`
+  return (
+    <>
+      <div className="hidden overflow-x-auto md:block">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Asset &amp; Axle</TableHead>
+              <TableHead>Wheel</TableHead>
+              <TableHead>mm Change</TableHead>
+              <TableHead>Logged Movement</TableHead>
+              <TableHead>Inspections</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((swap) => (
+              <TableRow key={key(swap)} className="cursor-pointer" onClick={() => onOpen(swap)}>
+                <TableCell className="whitespace-nowrap">
+                  <span className="font-mono font-semibold">{swap.fleetId}</span>
+                  <span className="block text-xs text-muted-foreground">{swap.axleLabel}</span>
+                </TableCell>
+                <TableCell className="font-mono">P{swap.position}</TableCell>
+                <TableCell className="font-mono whitespace-nowrap text-blue-700 dark:text-blue-400">
+                  {swapChange(swap)}
+                </TableCell>
+                <TableCell className="text-sm">
+                  {swap.movementType} · {formatIsoDay(swap.movementDate)} · {swap.visualId}
+                </TableCell>
+                <TableCell className="text-xs whitespace-nowrap text-muted-foreground">
+                  {formatShortDay(swap.prevDate)} → {formatShortDay(swap.currDate)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <ul className="flex flex-col divide-y md:hidden">
+        {rows.map((swap) => (
+          <li key={key(swap)}>
+            <button
+              type="button"
+              onClick={() => onOpen(swap)}
+              className="flex w-full min-w-0 flex-col gap-1 p-3 text-left transition-colors hover:bg-muted/50"
+            >
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  <span className="font-mono font-bold">{swap.fleetId}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {" "}
+                    · {swap.axleLabel} · P{swap.position}
+                  </span>
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {formatShortDay(swap.currDate)}
+                </span>
+              </div>
+              <span className="font-mono text-sm text-blue-700 dark:text-blue-400">{swapChange(swap)}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {swap.movementType} · {formatShortDay(swap.movementDate)} · {swap.visualId}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Data checks
+// ---------------------------------------------------------------------------
+
+function DataChecks({
   rows,
   onOpen,
 }: {
@@ -232,61 +373,98 @@ function DataCheckTable({
     }
   }
 
+  const action = (row: TyreDataCheckRow) =>
+    row.anomalyId !== null ? (
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busyId !== null}
+        onClick={() => row.anomalyId !== null && void dismiss(row.anomalyId)}
+      >
+        {busyId === row.anomalyId ? <Loader2Icon className="animate-spin" /> : <XIcon />}
+        Dismiss
+      </Button>
+    ) : (
+      <span className="text-xs text-muted-foreground">Log the movement</span>
+    )
+
+  if (rows.length === 0) {
+    return (
+      <p className="py-10 text-center text-sm text-muted-foreground">
+        No data issues. Every reading passed the sanity gates.
+      </p>
+    )
+  }
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Asset</TableHead>
-          <TableHead>Check</TableHead>
-          <TableHead>Value</TableHead>
-          <TableHead>Details</TableHead>
-          <TableHead className="text-right">Action</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.length === 0 ? (
-          <TableRow>
-            <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-              No data issues. Every reading passed the sanity gates.
-            </TableCell>
-          </TableRow>
-        ) : (
-          rows.map((row) => (
-            <TableRow key={row.key}>
-              <TableCell>
-                <button
-                  type="button"
-                  className="font-mono font-semibold underline-offset-4 hover:underline"
-                  onClick={() => onOpen(row.fleetId)}
-                >
-                  {row.fleetId}
-                </button>
-              </TableCell>
-              <TableCell className="whitespace-nowrap">
-                <Badge variant="secondary">{DATA_KIND_LABEL[row.kind]}</Badge>
-              </TableCell>
-              <TableCell className="font-mono text-xs">{row.rawValue || "(blank)"}</TableCell>
-              <TableCell className="max-w-lg text-sm whitespace-normal">{row.details}</TableCell>
-              <TableCell className="text-right">
-                {row.anomalyId !== null ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busyId !== null}
-                    onClick={() => row.anomalyId !== null && void dismiss(row.anomalyId)}
-                  >
-                    {busyId === row.anomalyId ? <Loader2Icon className="animate-spin" /> : <XIcon />}
-                    Dismiss
-                  </Button>
-                ) : (
-                  <span className="text-xs text-muted-foreground">Log the movement</span>
-                )}
-              </TableCell>
+    <>
+      <div className="hidden overflow-x-auto md:block">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Asset</TableHead>
+              <TableHead>Check</TableHead>
+              <TableHead>Value</TableHead>
+              <TableHead>Details</TableHead>
+              <TableHead className="text-right">Action</TableHead>
             </TableRow>
-          ))
-        )}
-      </TableBody>
-    </Table>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.key}>
+                <TableCell>
+                  <button
+                    type="button"
+                    className="font-mono font-semibold underline-offset-4 hover:underline"
+                    onClick={() => onOpen(row.fleetId)}
+                  >
+                    {row.fleetId}
+                  </button>
+                </TableCell>
+                <TableCell className="whitespace-nowrap">
+                  <Badge variant="secondary">{DATA_KIND_LABEL[row.kind]}</Badge>
+                </TableCell>
+                <TableCell className="font-mono text-xs">{row.rawValue || "(blank)"}</TableCell>
+                <TableCell className="max-w-lg text-sm whitespace-normal">{row.details}</TableCell>
+                <TableCell className="text-right">{action(row)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      <ul className="flex flex-col divide-y md:hidden">
+        {rows.map((row) => (
+          <li key={row.key} className="flex min-w-0 flex-col gap-1.5 p-3">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <button
+                type="button"
+                className="font-mono font-bold underline-offset-4 hover:underline"
+                onClick={() => onOpen(row.fleetId)}
+              >
+                {row.fleetId}
+              </button>
+              <Badge variant="secondary">{DATA_KIND_LABEL[row.kind]}</Badge>
+            </div>
+            <span className="font-mono text-xs break-all">{row.rawValue || "(blank)"}</span>
+            <p className="text-sm break-words text-muted-foreground">{row.details}</p>
+            <div className="flex justify-end">{action(row)}</div>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Workspace
+// ---------------------------------------------------------------------------
+
+function TabLabel({ tone, label, count }: { tone: Tone; label: string; count: number }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <Dot tone={tone} />
+      <span className="truncate">{label}</span>
+      <span className="rounded-full bg-muted px-1.5 text-[11px] font-semibold tabular-nums">{count}</span>
+    </span>
   )
 }
 
@@ -301,8 +479,6 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
   const term = normalizeTyreFleetId(search)
   const matches = (fleetId: string) => term === "" || fleetId.includes(term)
 
-  const red = overview.queue.filter((row) => row.severity === "RED")
-  const amber = overview.queue.filter((row) => row.severity === "AMBER")
   const vehicleMatches =
     term === ""
       ? []
@@ -332,33 +508,35 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
     }
   }
 
-  const redRows = red.filter((row) => matches(row.fleetId))
-  const amberRows = amber.filter((row) => matches(row.fleetId))
+  const redRows = overview.queue.filter((row) => row.severity === "RED" && matches(row.fleetId))
+  const amberRows = overview.queue.filter((row) => row.severity === "AMBER" && matches(row.fleetId))
   const dataRows = overview.dataChecks.filter((row) => matches(row.fleetId))
   const swapRows = overview.swapLog.filter((row) => matches(row.fleetId))
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex max-w-full min-w-0 flex-col gap-6 overflow-x-hidden">
       <TyreUploadPanel syncedThrough={overview.syncedThrough} />
 
-      <section aria-label="Tyre KPIs" className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <KpiCard label="🔴 Pull Now" value={overview.kpis.pullNow} detail="Red axles" tone="red" />
-        <KpiCard label="🟠 Monitor" value={overview.kpis.monitor} detail="Amber axles" tone="amber" />
+      <section aria-label="Tyre KPIs" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard label="Pull Now" value={overview.kpis.pullNow} detail="Red axles" tone="red" icon={OctagonAlertIcon} />
+        <KpiCard label="Monitor" value={overview.kpis.monitor} detail="Amber axles" tone="amber" icon={TriangleAlertIcon} />
         <KpiCard
-          label="🔧 In Workshop / Tyre Bay"
+          label="In Workshop / Bay"
           value={overview.kpis.inWorkshopOrBay}
-          detail="Dispatched, not yet done"
+          detail="Dispatched, not done"
           tone="blue"
+          icon={WrenchIcon}
         />
         <KpiCard
-          label="✅ Resolved (This Month)"
+          label="Resolved (Month)"
           value={overview.kpis.resolvedThisMonth}
-          detail="Marked done or auto-cleared"
+          detail="Done or auto-cleared"
           tone="green"
+          icon={CircleCheckIcon}
         />
       </section>
 
-      <section className="flex flex-col gap-3">
+      <section className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative w-full sm:max-w-xs">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -377,30 +555,26 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
         </div>
 
         {term !== "" ? (
-          <div className="flex flex-wrap items-center gap-2 text-sm">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
             <span className="text-muted-foreground">Inspect any unit:</span>
             {vehicleMatches.length === 0 ? (
               <span className="text-muted-foreground">No fleet matches “{term}”.</span>
             ) : (
               vehicleMatches.map((vehicle) => {
-                const worst = vehicle.axles.some((axle) => axle.status === "RED")
-                  ? "RED"
+                const tone: Tone = vehicle.axles.some((axle) => axle.status === "RED")
+                  ? "red"
                   : vehicle.axles.some((axle) => axle.status === "AMBER")
-                    ? "AMBER"
-                    : "GREEN"
+                    ? "amber"
+                    : "green"
                 return (
                   <Button
                     key={vehicle.fleetId}
                     size="sm"
                     variant="outline"
-                    className={cn(
-                      "font-mono",
-                      worst === "RED" && "border-red-500/60",
-                      worst === "AMBER" && "border-amber-500/60",
-                      worst === "GREEN" && "border-emerald-500/60"
-                    )}
+                    className="gap-1.5 font-mono"
                     onClick={() => open(vehicle.fleetId)}
                   >
+                    <Dot tone={tone} />
                     {vehicle.fleetId}
                   </Button>
                 )
@@ -409,32 +583,40 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
           </div>
         ) : null}
 
-        <Tabs value={tab} onValueChange={(value: TabValue) => setTab(value)}>
-          <TabsList className="h-auto flex-wrap">
-            <TabsTrigger value="red">🔴 Pull Now ({redRows.length})</TabsTrigger>
-            <TabsTrigger value="amber">🟠 Monitor ({amberRows.length})</TabsTrigger>
-            <TabsTrigger value="data">⚪ Data / Unlogged Checks ({dataRows.length})</TabsTrigger>
-            <TabsTrigger value="swaps">🔵 Swap Log (Info) ({swapRows.length})</TabsTrigger>
+        <Tabs value={tab} onValueChange={(value: TabValue) => setTab(value)} className="min-w-0 gap-3">
+          <TabsList className="grid h-auto! w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
+            <TabsTrigger value="red" className="min-w-0 px-2 py-1.5">
+              <TabLabel tone="red" label="Pull Now" count={redRows.length} />
+            </TabsTrigger>
+            <TabsTrigger value="amber" className="min-w-0 px-2 py-1.5">
+              <TabLabel tone="amber" label="Monitor" count={amberRows.length} />
+            </TabsTrigger>
+            <TabsTrigger value="data" className="min-w-0 px-2 py-1.5">
+              <TabLabel tone="slate" label="Data Checks" count={dataRows.length} />
+            </TabsTrigger>
+            <TabsTrigger value="swaps" className="min-w-0 px-2 py-1.5">
+              <TabLabel tone="blue" label="Swap Log" count={swapRows.length} />
+            </TabsTrigger>
           </TabsList>
-          <TabsContent value="red" className="rounded-xl border">
-            <ActionTable
+          <TabsContent value="red" className="min-w-0 overflow-hidden rounded-xl border">
+            <ActionQueue
               rows={redRows}
               emptyText="Nothing to pull. No axle is Red."
               onOpen={(row) => open(row.fleetId, row.axleKey)}
             />
           </TabsContent>
-          <TabsContent value="amber" className="rounded-xl border">
-            <ActionTable
+          <TabsContent value="amber" className="min-w-0 overflow-hidden rounded-xl border">
+            <ActionQueue
               rows={amberRows}
               emptyText="No axle needs monitoring."
               onOpen={(row) => open(row.fleetId, row.axleKey)}
             />
           </TabsContent>
-          <TabsContent value="data" className="rounded-xl border">
-            <DataCheckTable rows={dataRows} onOpen={(fleetId) => open(fleetId)} />
+          <TabsContent value="data" className="min-w-0 overflow-hidden rounded-xl border">
+            <DataChecks rows={dataRows} onOpen={(fleetId) => open(fleetId)} />
           </TabsContent>
-          <TabsContent value="swaps" className="rounded-xl border">
-            <SwapLogTable rows={swapRows} onOpen={(swap) => open(swap.fleetId, swap.axleKey)} />
+          <TabsContent value="swaps" className="min-w-0 overflow-hidden rounded-xl border">
+            <SwapLog rows={swapRows} onOpen={(swap) => open(swap.fleetId, swap.axleKey)} />
           </TabsContent>
         </Tabs>
       </section>

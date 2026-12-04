@@ -519,7 +519,7 @@ describe("rules engine: static axle rules", () => {
     const analysis = analyzeVehicle("MTL01", readings, [], [])
     const issue = axle(analysis, "DRIVE_2").issues[0]
     expect(issue).toMatchObject({ code: "DROP_CUMULATIVE", severity: "RED", value: 3 })
-    expect(issue.message).toContain("2026-11-01")
+    expect(issue.message).toBe("Rapid wear on P7: -3.0 mm since 01 Nov (no swap)")
   })
 
   it("ignores a single-visit bounce typo and reports it as a data check", () => {
@@ -612,7 +612,10 @@ describe("rules engine: swap matching", () => {
       routeTo: "TYRE_BAY",
       swapMismatch: true,
     })
-    expect(finding?.summary.startsWith("SWAP MISMATCH — TYRE BAY")).toBe(true)
+    // Clean issue text; the mismatch is carried by `swapMismatch` / the route badge.
+    expect(finding?.summary).toBe(
+      "Twin mismatch P17/P18: 3.0 mm (9.0 vs 12.0) · L/R imbalance: 1.5 mm (L 12.0 vs R 10.5)"
+    )
     // The swapped wheel's drop is explained, so no DROP issue on P17.
     expect(codes(analysis, "AXLE_2").some((code) => code.startsWith("DROP"))).toBe(false)
     expect(analysis.swaps[0]).toMatchObject({ position: 17, balancedAfter: false })
@@ -797,5 +800,63 @@ describe("overview, messages and PDFs", () => {
     const slip = buildTyreCheckSlipPdf(truck, now)
     expect(slip.fileName).toBe("Tyre_Check_Slip_MTL01_2026-12-03.pdf")
     expect(slip.pageCount).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe("workshop copy", () => {
+  const messages = (wheels: Wheels, key: TyreAxleKey) =>
+    axle(
+      analyzeVehicle("MTL01", readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels(wheels)), [], []),
+      key
+    ).issues.map((issue) => issue.message)
+
+  it("uses plain workshop wording for every static rule", () => {
+    expect(messages({ 9: 10, 10: 10 }, "DRIVE_2")).toEqual([
+      "L/R imbalance: 2.0 mm (L 12.0 vs R 10.0)",
+    ])
+    expect(messages({ 3: [13, 11], 5: [11, 13] }, "DRIVE_1")).toEqual([
+      "Uneven edge wear on P3 & P5 (2.0 mm each)",
+    ])
+    expect(messages({ 3: [13, 11] }, "DRIVE_1")).toEqual(["Uneven edge wear on P3 (2.0 mm)"])
+    expect(messages({ 5: [13.5, 10.5] }, "DRIVE_1")).toEqual(["Severe edge wear on P5 (3.0 mm)"])
+    expect(messages({ 1: [11, 12] }, "STEER")).toEqual(["Steer edge wear on P1 (11 / 12 mm)"])
+    expect(messages({ 7: 13.5, 8: 10.5 }, "DRIVE_2")).toEqual([
+      "Twin mismatch P7/P8: 3.0 mm (13.5 vs 10.5)",
+    ])
+  })
+
+  it("words a single-trip drop with a short date and keeps the summary unprefixed", () => {
+    const analysis = analyzeVehicle(
+      "MTL01",
+      [
+        ...readingsAt("MTL01", "TRUCK", "2026-11-02", truckWheels()),
+        ...readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({ 3: 9.5, 4: 9.5, 5: 9.5, 6: 9.5 })),
+      ],
+      [],
+      []
+    )
+    expect(axle(analysis, "DRIVE_1").issues[0].message).toBe(
+      "Sudden drop on P3: -2.5 mm on 17 Nov (no swap)"
+    )
+    expect(analysis.findings[0].summary).toBe(
+      "Sudden drop on P3: -2.5 mm on 17 Nov (no swap) · Sudden drop on P4: -2.5 mm on 17 Nov (no swap) (+2 more)"
+    )
+  })
+
+  it("keeps the WhatsApp hand-over emoji-free", () => {
+    const message = buildDispatchMessage(
+      {
+        fleetId: "MTL36",
+        axleLabel: "Drive 1",
+        severity: "RED",
+        issueSummary: "L/R imbalance: 2.0 mm (L 7.0 vs R 9.0)",
+        latestDate: "2026-11-30",
+      },
+      "WORKSHOP"
+    )
+    expect(message).toBe(
+      "PULL NOW — MTL36 Drive 1 -> Workshop\nL/R imbalance: 2.0 mm (L 7.0 vs R 9.0) | mm check 30 Nov 2026"
+    )
+    expect(/\p{Extended_Pictographic}/u.test(message)).toBe(false)
   })
 })

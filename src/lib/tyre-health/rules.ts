@@ -12,6 +12,7 @@ import {
   type TyreRoute,
   type TyreSeverity,
 } from "./constants"
+import { formatShortDay } from "./messages"
 
 // Deterministic, axle- and pairing-isolated rules engine for tyre tread
 // health. Pure functions only: no I/O, no clock (the caller passes `asOf`),
@@ -209,6 +210,18 @@ function fmt(value: number): string {
   return mm(value).toFixed(1)
 }
 
+/** Raw reading as typed: `11` stays `11`, `10.5` stays `10.5`. */
+function raw(value: number): string {
+  return String(mm(value))
+}
+
+/** `P3`, `P3 & P5`, `P7, P8 & P9`. */
+export function positionList(positions: readonly number[]): string {
+  const labels = positions.map((position) => `P${position}`)
+  if (labels.length <= 1) return labels.join("")
+  return `${labels.slice(0, -1).join(", ")} & ${labels.at(-1)}`
+}
+
 export function addDaysIso(iso: string, days: number): string {
   const [y, m, d] = iso.split("-").map(Number)
   const date = new Date(Date.UTC(y, m - 1, d + days))
@@ -292,7 +305,7 @@ function evaluateStatic(
   const issues: AxleIssue[] = []
   const positions = axlePositions(axle)
   const lrText = (gap: number) =>
-    `${axle.label} L–R gap ${fmt(gap)} mm (L ${fmt(metrics.leftAvg ?? 0)} / R ${fmt(metrics.rightAvg ?? 0)})`
+    `L/R imbalance: ${fmt(gap)} mm (L ${fmt(metrics.leftAvg ?? 0)} vs R ${fmt(metrics.rightAvg ?? 0)})`
 
   if (axle.isSteer) {
     for (const position of positions) {
@@ -305,7 +318,7 @@ function evaluateStatic(
           severity: "RED",
           positions: [position],
           value: scrub,
-          message: `Steer P${position} IN/OUT differ by ${fmt(scrub)} mm (${fmt(point.mmIn)} | ${fmt(point.mmOut)}) — check alignment`,
+          message: `Steer edge wear on P${position} (${raw(point.mmIn)} / ${raw(point.mmOut)} mm)`,
         })
       } else if (scrub >= THRESHOLDS.steerAmber) {
         issues.push({
@@ -313,7 +326,7 @@ function evaluateStatic(
           severity: "AMBER",
           positions: [position],
           value: scrub,
-          message: `Steer P${position} IN/OUT differ by ${fmt(scrub)} mm (${fmt(point.mmIn)} | ${fmt(point.mmOut)})`,
+          message: `Steer edge wear on P${position} (${raw(point.mmIn)} / ${raw(point.mmOut)} mm)`,
         })
       }
     }
@@ -375,7 +388,7 @@ function evaluateStatic(
         severity: "RED",
         positions: [position],
         value: scrub,
-        message: `P${position} shoulder scrub ${fmt(scrub)} mm (IN/OUT differ)`,
+        message: `Severe edge wear on P${position} (${fmt(scrub)} mm)`,
       })
     }
   }
@@ -386,9 +399,13 @@ function evaluateStatic(
       severity: "RED",
       positions: scrubbed.map((entry) => entry.position),
       value: Math.max(...scrubbed.map((entry) => entry.scrub)),
-      message: `${scrubbed.length} tyres on ${axle.label} scrubbing ≥ 2.0 mm (${scrubbed
-        .map((entry) => `P${entry.position} ${fmt(entry.scrub)}`)
-        .join(", ")})`,
+      message: (() => {
+        const list = positionList(scrubbed.map((entry) => entry.position))
+        const sameDepth = scrubbed.every((entry) => entry.scrub === scrubbed[0].scrub)
+        return sameDepth
+          ? `Uneven edge wear on ${list} (${fmt(scrubbed[0].scrub)} mm each)`
+          : `Uneven edge wear on ${list} (≥ 2.0 mm)`
+      })(),
     })
   } else if (scrubbed.length === 1 && moderate.length === 1) {
     const { position, scrub } = moderate[0]
@@ -397,7 +414,7 @@ function evaluateStatic(
       severity: "AMBER",
       positions: [position],
       value: scrub,
-      message: `P${position} shoulder scrub ${fmt(scrub)} mm (IN/OUT differ)`,
+      message: `Uneven edge wear on P${position} (${fmt(scrub)} mm)`,
     })
   }
 
@@ -409,7 +426,7 @@ function evaluateStatic(
         severity: twin.gap >= THRESHOLDS.twinRed ? "RED" : "AMBER",
         positions: [a, b],
         value: twin.gap,
-        message: `Twin pair P${a}/P${b} mismatched by ${fmt(twin.gap)} mm (${fmt(snap.get(a)?.avg ?? 0)} vs ${fmt(snap.get(b)?.avg ?? 0)})`,
+        message: `Twin mismatch P${a}/P${b}: ${fmt(twin.gap)} mm (${fmt(snap.get(a)?.avg ?? 0)} vs ${fmt(snap.get(b)?.avg ?? 0)})`,
       })
     }
   }
@@ -557,18 +574,23 @@ function dropIssue(
     positions: [position],
     value,
     message: cumulative
-      ? `P${position} lost ${fmt(value)} mm since ${fromDate} with no logged swap (30-day burn)`
-      : `P${position} dropped ${fmt(value)} mm in one trip (${fromDate} → ${toDate}) with no logged swap`,
+      ? `Rapid wear on P${position}: -${fmt(value)} mm since ${formatShortDay(fromDate)} (no swap)`
+      : `Sudden drop on P${position}: -${fmt(value)} mm on ${formatShortDay(toDate)} (no swap)`,
   }
 }
 
-function summarize(issues: readonly AxleIssue[]): string {
-  const sorted = [...issues].sort(
+/** Worst first: RED before AMBER, then the larger measurement. */
+export function sortIssues(issues: readonly AxleIssue[]): AxleIssue[] {
+  return [...issues].sort(
     (a, b) => severityRank(b.severity) - severityRank(a.severity) || b.value - a.value
   )
+}
+
+function summarize(issues: readonly AxleIssue[]): string {
+  const sorted = sortIssues(issues)
   const head = sorted.slice(0, 2).map((issue) => issue.message)
   const more = sorted.length > 2 ? ` (+${sorted.length - 2} more)` : ""
-  return `${head.join("; ")}${more}`
+  return `${head.join(" · ")}${more}`
 }
 
 export function analyzeVehicle(
@@ -794,9 +816,7 @@ export function analyzeVehicle(
         swapMismatch,
         latestDate,
         issues,
-        summary: swapMismatch
-          ? `SWAP MISMATCH — TYRE BAY: ${summarize(issues)}`
-          : summarize(issues),
+        summary: summarize(issues),
       })
     }
   }

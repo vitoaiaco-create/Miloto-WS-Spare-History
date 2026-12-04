@@ -145,7 +145,7 @@ export function buildTyreWeeklyReportPdf(
             pdfText(`${row.fleetId} · ${row.axleLabel}`),
             row.severity === "RED" ? "RED" : "AMBER",
             pdfText(row.issueSummary),
-            pdfText(routeLabelOf(row.routeTo)),
+            pdfText(routeLabelOf(row.routeTo, row.swapMismatch)),
             interventionStatusLabelOf(row.interventionStatus),
             String(row.daysOpen),
           ]),
@@ -291,7 +291,7 @@ export function buildTyreCheckSlipPdf(
   const issues = vehicle.findings.flatMap((finding) =>
     finding.issues.map(
       (issue) =>
-        `[${issue.severity}] ${finding.axleLabel}${finding.swapMismatch ? " (swap mismatch - tyre bay)" : ""}: ${issue.message}`
+        `[${issue.severity}] ${finding.axleLabel}${finding.swapMismatch ? " (Tyre Bay - Swap Mismatch)" : ""}: ${issue.message}`
     )
   )
   if (issues.length === 0) {
