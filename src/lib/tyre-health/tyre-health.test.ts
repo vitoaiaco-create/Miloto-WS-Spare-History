@@ -18,7 +18,7 @@ import {
   type VehicleAnalysis,
 } from "./rules"
 import type { TyreAssetType, TyreAxleKey } from "./constants"
-import { buildDispatchMessage, formatIsoDay } from "./messages"
+import { buildDispatchMessage, formatIsoDay, swapTriggerText } from "./messages"
 import { buildTyreHealthOverview, type TyreInterventionRow } from "./overview"
 import { buildTyreCheckSlipPdf, buildTyreWeeklyReportPdf } from "./report-pdf"
 
@@ -561,7 +561,7 @@ describe("rules engine: static axle rules", () => {
 // ---------------------------------------------------------------------------
 
 describe("rules engine: swap matching", () => {
-  it("logs a balanced swap INCREASE (trailer mmPos = movPos + 10) to the Swap Log", () => {
+  it("records a balanced swap INCREASE (trailer mmPos = movPos + 10) without a finding", () => {
     const readings = [
       ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels({ 13: 9 })),
       ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels()),
@@ -584,7 +584,7 @@ describe("rules engine: swap matching", () => {
     expect(analysis.wheels.find((w) => w.position === 13)?.status).toBe("SWAP")
   })
 
-  it("logs a balanced swap DROP to the Swap Log without an unexplained-drop alert", () => {
+  it("records a balanced swap DROP without an unexplained-drop alert", () => {
     const readings = [
       ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels({ 11: 11.5, 12: 11.5, 13: 11, 14: 13 })),
       ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels({ 11: 11.5, 12: 11.5, 13: 11, 14: 11 })),
@@ -599,7 +599,7 @@ describe("rules engine: swap matching", () => {
     ])
   })
 
-  it("keeps an imbalanced swap in the Action Queue routed to TYRE_BAY", () => {
+  it("flags an imbalanced swap as a swap mismatch routed to TYRE_BAY", () => {
     const readings = [
       ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels()),
       ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels({ 17: 9 })),
@@ -762,13 +762,112 @@ describe("overview, messages and PDFs", () => {
   })
 
   it("builds the KPI strip and the sorted queue with days open", () => {
-    expect(overview.kpis).toEqual({ pullNow: 1, monitor: 1, inWorkshopOrBay: 1, resolvedThisMonth: 1 })
+    expect(overview.kpis).toEqual({
+      pullNow: 1,
+      monitor: 1,
+      swapMismatches: 0,
+      inWorkshopOrBay: 1,
+      resolvedThisMonth: 1,
+    })
+    expect(overview.pullNow.map((row) => row.axleKey)).toEqual(["DRIVE_1"])
+    expect(overview.monitor.map((row) => row.axleKey)).toEqual(["DRIVE_2"])
+    expect(overview.swapMismatches).toEqual([])
     expect(overview.queue.map((row) => `${row.axleKey}:${row.severity}`)).toEqual([
       "DRIVE_1:RED",
       "DRIVE_2:AMBER",
     ])
     expect(overview.queue[0]).toMatchObject({ interventionStatus: "IN_WORKSHOP", daysOpen: 8 })
     expect(overview.queue[1]).toMatchObject({ interventionStatus: null, daysOpen: 16 })
+  })
+
+  describe("swap mismatches", () => {
+    // MT05: P17 swapped in at 9 mm next to a 12 mm twin -> Red, Tyre Bay.
+    const imbalanced = analyzeVehicle(
+      "MT05",
+      [
+        ...readingsAt("MT05", "TRAILER", "2026-11-02", trailer12Wheels()),
+        ...readingsAt("MT05", "TRAILER", "2026-11-17", trailer12Wheels({ 17: 9 })),
+      ],
+      [movement({ movementDate: "2026-11-18", toFleet: "MT05", toPosition: 7, visualId: "ZPC777" })],
+      []
+    )
+    // MT06: routine swap that left the axle balanced -> nothing to triage.
+    const balanced = analyzeVehicle(
+      "MT06",
+      [
+        ...readingsAt("MT06", "TRAILER", "2026-11-02", trailer12Wheels({ 13: 9 })),
+        ...readingsAt("MT06", "TRAILER", "2026-11-17", trailer12Wheels()),
+      ],
+      [movement({ movementDate: "2026-11-16", toFleet: "MT06", toPosition: 3 })],
+      []
+    )
+    const mixed = buildTyreHealthOverview({
+      now,
+      vehicles: [truck, imbalanced, balanced],
+      interventions: [intervention({})],
+      anomalies: [],
+      syncedThrough: { mmFile: "2026-11-17", movements: "2026-11-30" },
+    })
+
+    it("keeps balanced swaps out of every triage tab", () => {
+      expect(balanced.swaps).toEqual([expect.objectContaining({ balancedAfter: true })])
+      const all = [...mixed.pullNow, ...mixed.monitor, ...mixed.swapMismatches]
+      expect(all.some((row) => row.fleetId === "MT06")).toBe(false)
+      expect(mixed).not.toHaveProperty("swapLog")
+    })
+
+    it("routes imbalanced swaps exclusively to Swap Mismatches with the triggering swap", () => {
+      expect(mixed.swapMismatches.map((row) => `${row.fleetId}:${row.axleKey}:${row.severity}`)).toEqual([
+        "MT05:AXLE_2:RED",
+      ])
+      expect(mixed.pullNow.every((row) => !row.swapMismatch)).toBe(true)
+      expect(mixed.monitor.every((row) => !row.swapMismatch)).toBe(true)
+      expect(mixed.pullNow.map((row) => row.fleetId)).toEqual(["MTL01"])
+      expect(mixed.kpis).toMatchObject({ pullNow: 1, monitor: 1, swapMismatches: 1 })
+
+      const [row] = mixed.swapMismatches
+      expect(row.issues[0]).toBe("Twin mismatch P17/P18: 3.0 mm (9.0 vs 12.0)")
+      expect(row.triggeringSwaps).toEqual([
+        expect.objectContaining({ position: 17, direction: "DOWN", prevAvg: 12, currAvg: 9 }),
+      ])
+      expect(swapTriggerText(row.triggeringSwaps[0])).toBe("P17 ↓ 12.0 → 9.0 · 18 Nov · ZPC777")
+      expect(swapTriggerText(row.triggeringSwaps[0], { ascii: true })).toBe(
+        "P17 DOWN 12.0 -> 9.0 · 18 Nov · ZPC777"
+      )
+      // The full queue still carries it (vehicle drawer hand-over).
+      expect(mixed.queue.some((entry) => entry.key === row.key)).toBe(true)
+    })
+
+    it("sorts swap mismatches Red first, then by days open", () => {
+      const sorted = buildTyreHealthOverview({
+        now,
+        vehicles: [imbalanced, imbalanced, imbalanced].map((vehicle, index) => ({
+          ...vehicle,
+          fleetId: `MT0${index + 7}`,
+          findings: vehicle.findings.map((finding) => ({
+            ...finding,
+            fleetId: `MT0${index + 7}`,
+            severity: index === 0 ? ("AMBER" as const) : finding.severity,
+          })),
+        })),
+        interventions: [
+          intervention({ id: 5, fleetId: "MT09", axleKey: "AXLE_2", createdAt: "2026-11-01T08:00:00.000Z" }),
+        ],
+        anomalies: [],
+        syncedThrough: { mmFile: null, movements: null },
+      }).swapMismatches
+      expect(sorted.map((entry) => `${entry.fleetId}:${entry.severity}`)).toEqual([
+        "MT09:RED",
+        "MT08:RED",
+        "MT07:AMBER",
+      ])
+    })
+
+    it("renders the Tyre Bay section in the weekly PDF", () => {
+      const weekly = buildTyreWeeklyReportPdf(mixed, now)
+      expect(weekly.pageCount).toBeGreaterThanOrEqual(1)
+      expect(weekly.buffer.byteLength).toBeGreaterThan(1000)
+    })
   })
 
   it("writes a crisp 2-line WhatsApp hand-over", () => {

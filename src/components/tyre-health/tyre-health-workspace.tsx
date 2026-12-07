@@ -39,16 +39,15 @@ import {
   type TyreAxleKey,
   type TyreRoute,
 } from "@/lib/tyre-health/constants"
-import { formatIsoDay, formatShortDay, severityLabel } from "@/lib/tyre-health/messages"
+import { formatShortDay, severityLabel, swapTriggerText } from "@/lib/tyre-health/messages"
 import type {
   TyreDataCheckRow,
   TyreHealthOverview,
   TyreQueueRow,
 } from "@/lib/tyre-health/overview"
-import type { SwapEvent } from "@/lib/tyre-health/rules"
 import { cn } from "@/lib/utils"
 
-type TabValue = "red" | "amber" | "data" | "swaps"
+type TabValue = "red" | "amber" | "data" | "swapMismatches"
 type Tone = "red" | "amber" | "blue" | "green" | "slate"
 
 const DOT: Record<Tone, string> = {
@@ -266,18 +265,41 @@ function ActionQueue({
 }
 
 // ---------------------------------------------------------------------------
-// Swap log
+// Swap mismatches: axles a tyre swap left imbalanced (Tyre Bay, not Workshop)
 // ---------------------------------------------------------------------------
 
-function swapChange(swap: SwapEvent): string {
-  return `${swap.direction === "UP" ? "↑" : "↓"} ${swap.prevAvg.toFixed(1)} → ${swap.currAvg.toFixed(1)} (${swap.delta > 0 ? "+" : ""}${swap.delta.toFixed(1)})`
+function SwapTriggers({ row }: { row: TyreQueueRow }) {
+  if (row.triggeringSwaps.length === 0) {
+    return <span className="text-sm text-muted-foreground">Swap on {formatShortDay(row.latestDate)}</span>
+  }
+  return (
+    <ul className="flex min-w-0 flex-col gap-0.5">
+      {row.triggeringSwaps.map((swap) => (
+        <li
+          key={`${swap.position}|${swap.currDate}`}
+          className="font-mono text-sm break-words text-blue-700 dark:text-blue-400"
+        >
+          {swapTriggerText(swap)}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
-function SwapLog({ rows, onOpen }: { rows: SwapEvent[]; onOpen: (swap: SwapEvent) => void }) {
+function SwapMismatches({
+  rows,
+  onOpen,
+}: {
+  rows: TyreQueueRow[]
+  onOpen: (row: TyreQueueRow) => void
+}) {
   if (rows.length === 0) {
-    return <p className="py-10 text-center text-sm text-muted-foreground">No balanced swaps logged.</p>
+    return (
+      <p className="py-10 text-center text-sm text-muted-foreground">
+        No axles are imbalanced due to tyre swaps.
+      </p>
+    )
   }
-  const key = (swap: SwapEvent) => `${swap.fleetId}|${swap.position}|${swap.currDate}`
   return (
     <>
       <div className="hidden overflow-x-auto md:block">
@@ -285,57 +307,67 @@ function SwapLog({ rows, onOpen }: { rows: SwapEvent[]; onOpen: (swap: SwapEvent
           <TableHeader>
             <TableRow>
               <TableHead>Asset &amp; Axle</TableHead>
-              <TableHead>Wheel</TableHead>
-              <TableHead>mm Change</TableHead>
-              <TableHead>Logged Movement</TableHead>
-              <TableHead>Inspections</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Imbalance Created</TableHead>
+              <TableHead>Triggering Swap</TableHead>
+              <TableHead>Intervention Status</TableHead>
+              <TableHead className="text-right">Days Open</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((swap) => (
-              <TableRow key={key(swap)} className="cursor-pointer" onClick={() => onOpen(swap)}>
-                <TableCell className="whitespace-nowrap">
-                  <span className="font-mono font-semibold">{swap.fleetId}</span>
-                  <span className="block text-xs text-muted-foreground">{swap.axleLabel}</span>
+            {rows.map((row) => (
+              <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
+                <TableCell className="align-top whitespace-nowrap">
+                  <span className="font-mono font-semibold">{row.fleetId}</span>
+                  <span className="text-sm text-muted-foreground"> · {row.axleLabel}</span>
                 </TableCell>
-                <TableCell className="font-mono">P{swap.position}</TableCell>
-                <TableCell className="font-mono whitespace-nowrap text-blue-700 dark:text-blue-400">
-                  {swapChange(swap)}
+                <TableCell className="align-top">
+                  <SeverityBadge severity={row.severity} />
                 </TableCell>
-                <TableCell className="text-sm">
-                  {swap.movementType} · {formatIsoDay(swap.movementDate)} · {swap.visualId}
+                <TableCell className="max-w-md align-top whitespace-normal">
+                  <IssueBullets issues={row.issues} />
                 </TableCell>
-                <TableCell className="text-xs whitespace-nowrap text-muted-foreground">
-                  {formatShortDay(swap.prevDate)} → {formatShortDay(swap.currDate)}
+                <TableCell className="max-w-xs align-top whitespace-normal">
+                  <SwapTriggers row={row} />
                 </TableCell>
+                <TableCell className="align-top text-sm whitespace-nowrap">
+                  {interventionStatusLabelOf(row.interventionStatus)}
+                </TableCell>
+                <TableCell className="text-right align-top tabular-nums">{row.daysOpen}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       </div>
+
       <ul className="flex flex-col divide-y md:hidden">
-        {rows.map((swap) => (
-          <li key={key(swap)}>
+        {rows.map((row) => (
+          <li key={row.key}>
             <button
               type="button"
-              onClick={() => onOpen(swap)}
-              className="flex w-full min-w-0 flex-col gap-1 p-3 text-left transition-colors hover:bg-muted/50"
+              onClick={() => onOpen(row)}
+              className="flex w-full min-w-0 flex-col gap-2 p-3 text-left transition-colors hover:bg-muted/50"
             >
-              <div className="flex min-w-0 items-center justify-between gap-2">
+              <div className="flex min-w-0 items-start justify-between gap-2">
                 <span className="min-w-0 truncate">
-                  <span className="font-mono font-bold">{swap.fleetId}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {" "}
-                    · {swap.axleLabel} · P{swap.position}
-                  </span>
+                  <span className="font-mono font-bold">{row.fleetId}</span>
+                  <span className="text-xs text-muted-foreground"> · {row.axleLabel}</span>
                 </span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {formatShortDay(swap.currDate)}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <SeverityBadge severity={row.severity} />
+                  <span className="text-xs text-muted-foreground tabular-nums">{row.daysOpen}d</span>
+                </div>
               </div>
-              <span className="font-mono text-sm text-blue-700 dark:text-blue-400">{swapChange(swap)}</span>
-              <span className="truncate text-xs text-muted-foreground">
-                {swap.movementType} · {formatShortDay(swap.movementDate)} · {swap.visualId}
+              <IssueBullets issues={row.issues} />
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs text-muted-foreground">Triggering swap</span>
+                <SwapTriggers row={row} />
+              </div>
+              <span className="text-xs text-muted-foreground">
+                Status:{" "}
+                <span className="font-medium text-foreground">
+                  {interventionStatusLabelOf(row.interventionStatus)}
+                </span>
               </span>
             </button>
           </li>
@@ -508,18 +540,19 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
     }
   }
 
-  const redRows = overview.queue.filter((row) => row.severity === "RED" && matches(row.fleetId))
-  const amberRows = overview.queue.filter((row) => row.severity === "AMBER" && matches(row.fleetId))
+  // Mechanical findings (Workshop) and swap mismatches (Tyre Bay) never mix.
+  const redRows = overview.pullNow.filter((row) => matches(row.fleetId))
+  const amberRows = overview.monitor.filter((row) => matches(row.fleetId))
   const dataRows = overview.dataChecks.filter((row) => matches(row.fleetId))
-  const swapRows = overview.swapLog.filter((row) => matches(row.fleetId))
+  const swapRows = overview.swapMismatches.filter((row) => matches(row.fleetId))
 
   return (
     <div className="flex max-w-full min-w-0 flex-col gap-6 overflow-x-hidden">
       <TyreUploadPanel syncedThrough={overview.syncedThrough} />
 
       <section aria-label="Tyre KPIs" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Pull Now" value={overview.kpis.pullNow} detail="Red axles" tone="red" icon={OctagonAlertIcon} />
-        <KpiCard label="Monitor" value={overview.kpis.monitor} detail="Amber axles" tone="amber" icon={TriangleAlertIcon} />
+        <KpiCard label="Pull Now" value={overview.kpis.pullNow} detail="Mechanical Red axles" tone="red" icon={OctagonAlertIcon} />
+        <KpiCard label="Monitor" value={overview.kpis.monitor} detail="Mechanical Amber axles" tone="amber" icon={TriangleAlertIcon} />
         <KpiCard
           label="In Workshop / Bay"
           value={overview.kpis.inWorkshopOrBay}
@@ -594,14 +627,14 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
             <TabsTrigger value="data" className="min-w-0 px-2 py-1.5">
               <TabLabel tone="slate" label="Data Checks" count={dataRows.length} />
             </TabsTrigger>
-            <TabsTrigger value="swaps" className="min-w-0 px-2 py-1.5">
-              <TabLabel tone="blue" label="Swap Log" count={swapRows.length} />
+            <TabsTrigger value="swapMismatches" className="min-w-0 px-2 py-1.5">
+              <TabLabel tone="blue" label="Swap Mismatches" count={swapRows.length} />
             </TabsTrigger>
           </TabsList>
           <TabsContent value="red" className="min-w-0 overflow-hidden rounded-xl border">
             <ActionQueue
               rows={redRows}
-              emptyText="Nothing to pull. No axle is Red."
+              emptyText="Nothing to pull. No axle is mechanically Red."
               onOpen={(row) => open(row.fleetId, row.axleKey)}
             />
           </TabsContent>
@@ -615,8 +648,8 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
           <TabsContent value="data" className="min-w-0 overflow-hidden rounded-xl border">
             <DataChecks rows={dataRows} onOpen={(fleetId) => open(fleetId)} />
           </TabsContent>
-          <TabsContent value="swaps" className="min-w-0 overflow-hidden rounded-xl border">
-            <SwapLog rows={swapRows} onOpen={(swap) => open(swap.fleetId, swap.axleKey)} />
+          <TabsContent value="swapMismatches" className="min-w-0 overflow-hidden rounded-xl border">
+            <SwapMismatches rows={swapRows} onOpen={(row) => open(row.fleetId, row.axleKey)} />
           </TabsContent>
         </Tabs>
       </section>

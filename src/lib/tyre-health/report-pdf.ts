@@ -1,6 +1,6 @@
 import { format } from "date-fns"
 import { jsPDF } from "jspdf"
-import autoTable from "jspdf-autotable"
+import autoTable, { type CellHookData } from "jspdf-autotable"
 
 import {
   FOOTER_RESERVE,
@@ -19,8 +19,8 @@ import {
   interventionStatusLabelOf,
   routeLabelOf,
 } from "./constants"
-import { formatIsoDay } from "./messages"
-import type { TyreHealthOverview, TyreInterventionRow } from "./overview"
+import { formatIsoDay, swapTriggerText } from "./messages"
+import type { TyreHealthOverview, TyreInterventionRow, TyreQueueRow } from "./overview"
 import { daysBetweenIso, type VehicleAnalysis } from "./rules"
 
 // jsPDF outputs of the Tyre Tread Health module, sharing the PTT exports'
@@ -90,6 +90,26 @@ function daysSince(iso: string | null, today: string): string {
   return String(Math.max(0, daysBetweenIso(iso.slice(0, 10), today)))
 }
 
+function severityCell(row: TyreQueueRow): string {
+  return row.severity === "RED" ? "RED" : "AMBER"
+}
+
+function paintSeverityColumn(column: number) {
+  return (cell: CellHookData) => {
+    if (cell.section !== "body" || cell.column.index !== column) return
+    const value = String(cell.cell.raw)
+    if (value === "RED") {
+      cell.cell.styles.fillColor = RED_FILL
+      cell.cell.styles.textColor = RED_TEXT
+      cell.cell.styles.fontStyle = "bold"
+    } else if (value === "AMBER") {
+      cell.cell.styles.fillColor = AMBER_FILL
+      cell.cell.styles.textColor = AMBER_TEXT
+      cell.cell.styles.fontStyle = "bold"
+    }
+  }
+}
+
 function interventionLabel(row: TyreInterventionRow): string {
   return `${row.fleetId} · ${axleLabelOf(row.axleKey)}`
 }
@@ -121,6 +141,7 @@ export function buildTyreWeeklyReportPdf(
   const kpiBottom = drawKpiStrip(doc, headerBottom + 4, [
     kpi("Pull Now (Red axles)", overview.kpis.pullNow, RED_FILL, RED_TEXT),
     kpi("Monitor (Amber axles)", overview.kpis.monitor, AMBER_FILL, AMBER_TEXT),
+    kpi("Swap Mismatches (Tyre Bay)", overview.kpis.swapMismatches, BLUE_FILL, BLUE_TEXT),
     kpi("In Workshop / Tyre Bay", overview.kpis.inWorkshopOrBay, BLUE_FILL, BLUE_TEXT),
     kpi("Resolved (This Month)", overview.kpis.resolvedThisMonth, GREEN_FILL, GREEN_TEXT),
   ])
@@ -132,36 +153,50 @@ export function buildTyreWeeklyReportPdf(
     headStyles: { fillColor: [30, 41, 59] as Rgb, textColor: 255 },
   }
 
-  let y = sectionTitle(doc, kpiBottom + 9, "Open Red / Amber Axles")
+  // Workshop (mechanical) and Tyre Bay (swap mismatch) actions stay apart.
+  const mechanical = [...overview.pullNow, ...overview.monitor]
+  let y = sectionTitle(doc, kpiBottom + 9, "Workshop — Mechanical Red / Amber Axles")
   autoTable(doc, {
     ...tableDefaults,
     startY: y + 2,
     head: [["Asset & Axle", "Status", "Plain-English Issue", "Route To", "Intervention", "Days Open"]],
     columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 42 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
     body:
-      overview.queue.length === 0
-        ? emptyRow("No axles are flagged. Fleet is balanced.", 6)
-        : overview.queue.map((row) => [
+      mechanical.length === 0
+        ? emptyRow("No axles are mechanically flagged.", 6)
+        : mechanical.map((row) => [
             pdfText(`${row.fleetId} · ${row.axleLabel}`),
-            row.severity === "RED" ? "RED" : "AMBER",
+            severityCell(row),
             pdfText(row.issueSummary),
             pdfText(routeLabelOf(row.routeTo, row.swapMismatch)),
             interventionStatusLabelOf(row.interventionStatus),
             String(row.daysOpen),
           ]),
-    didParseCell: (cell) => {
-      if (cell.section !== "body" || cell.column.index !== 1) return
-      const value = String(cell.cell.raw)
-      if (value === "RED") {
-        cell.cell.styles.fillColor = RED_FILL
-        cell.cell.styles.textColor = RED_TEXT
-        cell.cell.styles.fontStyle = "bold"
-      } else if (value === "AMBER") {
-        cell.cell.styles.fillColor = AMBER_FILL
-        cell.cell.styles.textColor = AMBER_TEXT
-        cell.cell.styles.fontStyle = "bold"
-      }
-    },
+    didParseCell: paintSeverityColumn(1),
+  })
+
+  y = sectionTitle(doc, lastTableBottom(doc, y) + 9, "Tyre Bay — Swap Mismatches")
+  autoTable(doc, {
+    ...tableDefaults,
+    startY: y + 2,
+    head: [["Asset & Axle", "Status", "Imbalance Created", "Triggering Swap", "Intervention", "Days Open"]],
+    columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 62 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
+    body:
+      overview.swapMismatches.length === 0
+        ? emptyRow("No axles are imbalanced due to tyre swaps.", 6)
+        : overview.swapMismatches.map((row) => [
+            pdfText(`${row.fleetId} · ${row.axleLabel}`),
+            severityCell(row),
+            pdfText(row.issues.map((issue) => `• ${issue}`).join("\n")),
+            pdfText(
+              row.triggeringSwaps.length === 0
+                ? `Swap on ${formatIsoDay(row.latestDate)}`
+                : row.triggeringSwaps.map((swap) => swapTriggerText(swap, { ascii: true })).join("\n")
+            ),
+            interventionStatusLabelOf(row.interventionStatus),
+            String(row.daysOpen),
+          ]),
+    didParseCell: paintSeverityColumn(1),
   })
 
   const dispatched = overview.activeInterventions.filter(

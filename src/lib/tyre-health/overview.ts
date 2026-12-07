@@ -11,7 +11,9 @@ import {
 import { daysBetweenIso, sortIssues, type SwapEvent, type VehicleAnalysis } from "./rules"
 
 // Pure, client-safe shaping of the engine output into the workspace's
-// overview (KPI strip, triage queue, swap log, data checks, report rows).
+// overview (KPI strip, triage queue, swap mismatches, data checks, report
+// rows). Mechanical findings (Workshop) and Tyre Bay swap mismatches are kept
+// apart: balanced routine swaps are tracked in the tyre system, not here.
 // Dates are passed as ISO strings / epoch ms so the result is serializable
 // across the Server -> Client boundary.
 
@@ -56,6 +58,11 @@ export type TyreQueueRow = {
   issues: string[]
   routeTo: TyreRoute
   swapMismatch: boolean
+  /**
+   * The logged swaps on this axle's latest inspection that tripped the
+   * mismatch (empty unless `swapMismatch`).
+   */
+  triggeringSwaps: SwapEvent[]
   latestDate: string
   interventionId: number | null
   interventionStatus: TyreInterventionStatus | null
@@ -74,8 +81,12 @@ export type TyreDataCheckRow = {
 }
 
 export type TyreKpis = {
+  /** Mechanical Red axles (Pull Now tab). */
   pullNow: number
+  /** Mechanical Amber axles (Monitor tab). */
   monitor: number
+  /** Red + Amber axles left imbalanced by a tyre swap (Tyre Bay). */
+  swapMismatches: number
   inWorkshopOrBay: number
   resolvedThisMonth: number
 }
@@ -84,8 +95,14 @@ export type TyreHealthOverview = {
   generatedAt: string
   syncedThrough: { mmFile: string | null; movements: string | null }
   kpis: TyreKpis
+  /** Every open Red / Amber axle (mechanical and swap mismatch). */
   queue: TyreQueueRow[]
-  swapLog: SwapEvent[]
+  /** Mechanical Red axles, worst first. */
+  pullNow: TyreQueueRow[]
+  /** Mechanical Amber axles, worst first. */
+  monitor: TyreQueueRow[]
+  /** Axles imbalanced by a tyre swap (Red first, then days open). */
+  swapMismatches: TyreQueueRow[]
   dataChecks: TyreDataCheckRow[]
   vehicles: VehicleAnalysis[]
   activeInterventions: TyreInterventionRow[]
@@ -106,6 +123,14 @@ function isoDay(value: Date): string {
 
 const SEVERITY_ORDER: Record<TyreSeverity, number> = { RED: 0, AMBER: 1 }
 
+export function isMechanicalPull(row: TyreQueueRow): boolean {
+  return row.severity === "RED" && !row.swapMismatch
+}
+
+export function isMechanicalMonitor(row: TyreQueueRow): boolean {
+  return row.severity === "AMBER" && !row.swapMismatch
+}
+
 export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOverview {
   const today = isoDay(input.now)
   const activeByAxle = new Map<string, TyreInterventionRow>()
@@ -116,7 +141,6 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
   }
 
   const queue: TyreQueueRow[] = []
-  const swapLog: SwapEvent[] = []
   const dataChecks: TyreDataCheckRow[] = []
 
   for (const vehicle of input.vehicles) {
@@ -135,14 +159,14 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
         issues: sortIssues(finding.issues).map((issue) => issue.message),
         routeTo: active && active.status !== "OPEN" ? active.routeTo : finding.routeTo,
         swapMismatch: finding.swapMismatch,
+        triggeringSwaps: finding.swapMismatch
+          ? vehicle.swaps.filter((swap) => swap.axleKey === finding.axleKey && swap.isLatest)
+          : [],
         latestDate: finding.latestDate,
         interventionId: active?.id ?? null,
         interventionStatus: active?.status ?? null,
         daysOpen: Math.max(0, daysBetweenIso(openedOn, today)),
       })
-    }
-    for (const swap of vehicle.swaps) {
-      if (swap.balancedAfter) swapLog.push(swap)
     }
     for (const check of vehicle.dataChecks) {
       // Bounce typos are persisted as anomalies (listed below with a
@@ -178,7 +202,9 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
       b.daysOpen - a.daysOpen ||
       a.fleetId.localeCompare(b.fleetId, "en", { numeric: true })
   )
-  swapLog.sort((a, b) => b.currDate.localeCompare(a.currDate))
+  const pullNow = queue.filter(isMechanicalPull)
+  const monitor = queue.filter(isMechanicalMonitor)
+  const swapMismatches = queue.filter((row) => row.swapMismatch)
   dataChecks.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))
 
   const monthPrefix = today.slice(0, 7)
@@ -191,8 +217,9 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
     generatedAt: input.now.toISOString(),
     syncedThrough: input.syncedThrough,
     kpis: {
-      pullNow: queue.filter((row) => row.severity === "RED").length,
-      monitor: queue.filter((row) => row.severity === "AMBER").length,
+      pullNow: pullNow.length,
+      monitor: monitor.length,
+      swapMismatches: swapMismatches.length,
       inWorkshopOrBay: activeInterventions.filter(
         (row) => row.status === "IN_WORKSHOP" || row.status === "IN_TYRE_BAY"
       ).length,
@@ -201,7 +228,9 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
       ).length,
     },
     queue,
-    swapLog,
+    pullNow,
+    monitor,
+    swapMismatches,
     dataChecks,
     vehicles: input.vehicles,
     activeInterventions,

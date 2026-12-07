@@ -1,4 +1,5 @@
 import type { TyreAxleConfig, TyreRoute, TyreSeverity } from "./constants"
+import type { SwapEvent } from "./rules"
 
 // Plain-text helpers shared by the UI, the WhatsApp hand-over and the PDFs.
 // No emojis anywhere: the copy has to survive WhatsApp, jsPDF and printers.
@@ -69,4 +70,29 @@ export function buildDispatchMessage(input: DispatchMessageInput, routeTo: TyreR
     `${severityHeadline(input.severity)} — ${input.fleetId} ${input.axleLabel} -> ${destination}${swapNote}`,
     `${input.issueSummary} | mm check ${formatIsoDay(input.latestDate)}`,
   ].join("\n")
+}
+
+/**
+ * One-line description of the swap that unbalanced an axle, e.g.
+ * `P8 ↓ 16.0 → 9.5 · 24 Nov · ZPC123`. `ascii` spells out the direction and
+ * arrows for jsPDF's core fonts (`P8 DOWN 16.0 -> 9.5 · 24 Nov · ZPC123`).
+ */
+export function swapTriggerText(
+  swap: Pick<SwapEvent, "position" | "direction" | "prevAvg" | "currAvg" | "movementDate" | "visualId">,
+  options: { ascii?: boolean } = {}
+): string {
+  const arrow = options.ascii
+    ? swap.direction === "UP"
+      ? "UP"
+      : "DOWN"
+    : swap.direction === "UP"
+      ? "↑"
+      : "↓"
+  const to = options.ascii ? "->" : "→"
+  const parts = [
+    `P${swap.position} ${arrow} ${swap.prevAvg.toFixed(1)} ${to} ${swap.currAvg.toFixed(1)}`,
+    formatShortDay(swap.movementDate),
+  ]
+  if (swap.visualId) parts.push(swap.visualId)
+  return parts.join(" · ")
 }
