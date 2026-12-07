@@ -11,7 +11,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { useRef, useState, type TouchEvent } from "react"
+import { useRef, useState, type ReactNode, type TouchEvent } from "react"
 
 import { dispatchTyreIntervention, resolveTyreIntervention } from "@/actions/tyre-health"
 import {
@@ -45,8 +45,14 @@ import { cn } from "@/lib/utils"
 const VIEWS = ["Axle Map", "5-Trip History", "Handover & Swaps"] as const
 type ViewIndex = 0 | 1 | 2
 
-/** Minimum horizontal travel (px) before a touch counts as a swipe. */
-const SWIPE_MIN_PX = 45
+/** Movement (px) before a touch is locked to a horizontal or vertical gesture. */
+const DRAG_LOCK_PX = 8
+/** Horizontal drag (px) needed on release to change view. */
+const SWIPE_COMMIT_PX = 55
+/** Drag resistance past the first / last view. */
+const EDGE_RESISTANCE = 0.25
+
+type DragAxis = "horizontal" | "vertical" | null
 
 function defaultAxle(vehicle: VehicleAnalysis, preferred: TyreAxleKey | null): TyreAxleKey | null {
   if (preferred && vehicle.axles.some((axle) => axle.key === preferred)) return preferred
@@ -111,24 +117,52 @@ function VehicleCard({
   const [axleKey, setAxleKey] = useState<TyreAxleKey | null>(() =>
     defaultAxle(vehicle, initialAxle)
   )
+  const [dragOffsetPx, setDragOffsetPx] = useState(0)
+  const [isDragging, setIsDragging] = useState(false)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const dragAxis = useRef<DragAxis>(null)
 
   const go = (next: number) => setView(Math.max(0, Math.min(2, next)) as ViewIndex)
+
+  const resetDrag = () => {
+    touchStart.current = null
+    dragAxis.current = null
+    setDragOffsetPx(0)
+    setIsDragging(false)
+  }
 
   const onTouchStart = (event: TouchEvent<HTMLDivElement>) => {
     const touch = event.touches[0]
     touchStart.current = touch ? { x: touch.clientX, y: touch.clientY } : null
+    dragAxis.current = null
+    setDragOffsetPx(0)
+    setIsDragging(false)
   }
-  const onTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
+
+  const onTouchMove = (event: TouchEvent<HTMLDivElement>) => {
     const start = touchStart.current
-    const touch = event.changedTouches[0]
-    touchStart.current = null
+    const touch = event.touches[0]
     if (!start || !touch) return
     const dx = touch.clientX - start.x
     const dy = touch.clientY - start.y
-    // Horizontal swipes only: vertical scrolling keeps working.
-    if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) <= Math.abs(dy)) return
-    go(dx < 0 ? view + 1 : view - 1)
+
+    if (dragAxis.current === null) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAG_LOCK_PX) return
+      dragAxis.current = Math.abs(dx) > Math.abs(dy) ? "horizontal" : "vertical"
+      if (dragAxis.current === "horizontal") setIsDragging(true)
+    }
+    // Vertical gestures are left to the pane's native scrolling.
+    if (dragAxis.current !== "horizontal") return
+
+    const pastEdge = (view === 0 && dx > 0) || (view === 2 && dx < 0)
+    setDragOffsetPx(pastEdge ? dx * EDGE_RESISTANCE : dx)
+  }
+
+  const onTouchEnd = () => {
+    if (dragAxis.current === "horizontal" && Math.abs(dragOffsetPx) >= SWIPE_COMMIT_PX) {
+      go(dragOffsetPx < 0 ? view + 1 : view - 1)
+    }
+    resetDrag()
   }
 
   const axle = vehicle.axles.find((entry) => entry.key === axleKey) ?? null
@@ -169,35 +203,45 @@ function VehicleCard({
       </header>
 
       <div
-        className="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto p-3 sm:p-4"
+        className="min-h-0 flex-1 touch-pan-y overflow-hidden"
         onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
+        onTouchCancel={resetDrag}
       >
-        {view === 0 ? (
-          <div className="flex min-w-0 flex-col gap-3">
-            <TyreAxleDiagram vehicle={vehicle} selectedAxle={axleKey} onSelectAxle={setAxleKey} />
-            {axle ? <SelectedAxleSummary axle={axle} onShowHistory={() => go(1)} /> : null}
-          </div>
-        ) : null}
+        <div
+          className={cn(
+            "flex h-full",
+            isDragging ? "transition-none" : "transition-transform duration-300 ease-out"
+          )}
+          style={{ transform: `translateX(calc(-${view * 100}% + ${dragOffsetPx}px))` }}
+        >
+          <ViewPane label={VIEWS[0]} active={view === 0}>
+            <div className="flex min-w-0 flex-col gap-3">
+              <TyreAxleDiagram vehicle={vehicle} selectedAxle={axleKey} onSelectAxle={setAxleKey} />
+              {axle ? <SelectedAxleSummary axle={axle} onShowHistory={() => go(1)} /> : null}
+            </div>
+          </ViewPane>
 
-        {view === 1 ? (
-          <div className="flex min-w-0 flex-col gap-3">
-            <AxlePills vehicle={vehicle} axleKey={axleKey} onSelect={setAxleKey} />
-            {axleKey ? <TyreTrendStrip vehicle={vehicle} axleKey={axleKey} /> : null}
-            <p className="text-[11px] text-muted-foreground">
-              Amber / red cells: edge wear (|IN − OUT|) of 2.0 / 3.0 mm or more. L/R Δ: amber 1.0–1.9, red 2.0+.
-            </p>
-          </div>
-        ) : null}
+          <ViewPane label={VIEWS[1]} active={view === 1}>
+            <div className="flex min-w-0 flex-col gap-3">
+              <AxlePills vehicle={vehicle} axleKey={axleKey} onSelect={setAxleKey} />
+              {axleKey ? <TyreTrendStrip vehicle={vehicle} axleKey={axleKey} /> : null}
+              <p className="text-[11px] text-muted-foreground">
+                Amber / red cells: edge wear (|IN − OUT|) of 2.0 / 3.0 mm or more. L/R Δ: amber 1.0–1.9, red 2.0+.
+              </p>
+            </div>
+          </ViewPane>
 
-        {view === 2 ? (
-          <HandoverView
-            vehicle={vehicle}
-            queueRow={queueRows.find((row) => row.axleKey === axleKey) ?? null}
-            axleKey={axleKey}
-            onSelectAxle={setAxleKey}
-          />
-        ) : null}
+          <ViewPane label={VIEWS[2]} active={view === 2}>
+            <HandoverView
+              vehicle={vehicle}
+              queueRow={queueRows.find((row) => row.axleKey === axleKey) ?? null}
+              axleKey={axleKey}
+              onSelectAxle={setAxleKey}
+            />
+          </ViewPane>
+        </div>
       </div>
 
       <footer className="flex items-center justify-between border-t px-3 py-2 sm:hidden">
@@ -222,6 +266,31 @@ function VehicleCard({
         </Button>
       </footer>
     </>
+  )
+}
+
+/**
+ * One full-width carousel pane. Off-screen panes are inert so keyboard focus
+ * and screen readers stay on the visible view.
+ */
+function ViewPane({
+  label,
+  active,
+  children,
+}: {
+  label: string
+  active: boolean
+  children: ReactNode
+}) {
+  return (
+    <section
+      aria-label={label}
+      aria-hidden={!active}
+      inert={!active}
+      className="h-full w-full shrink-0 overflow-y-auto p-3 sm:p-4"
+    >
+      {children}
+    </section>
   )
 }
 
