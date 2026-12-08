@@ -317,8 +317,6 @@ export async function latestInspectionDate(fleetId: string): Promise<string | nu
 
 const MANUAL_EVENT_LABEL = {
   WHEEL_ALIGNMENT: "Wheel Alignment",
-  AIR_SYSTEM_OK: "Air System Check",
-  AIR_SYSTEM_FAIL: "Air System Check",
 } as const
 type ContextManualEventType = keyof typeof MANUAL_EVENT_LABEL
 const CONTEXT_MANUAL_EVENT_TYPES = Object.keys(MANUAL_EVENT_LABEL) as ContextManualEventType[]
@@ -329,8 +327,8 @@ function isContextManualEventType(value: string): value is ContextManualEventTyp
 
 /**
  * The last `VEHICLE_CONTEXT_DAYS` of cross-module history for one tyre fleet
- * id: its tyre interventions, wheel alignments / air system checks, and
- * Axle / Suspension / Air System spares. Loaded on demand when a vehicle card
+ * id: its tyre interventions, wheel alignments, and Axle / Suspension /
+ * Brake / Valve spares. Loaded on demand when a vehicle card
  * opens, never with the overview.
  */
 export async function loadTyreVehicleContext(fleetId: string): Promise<TyreVehicleContext> {
@@ -442,8 +440,7 @@ export async function loadTyreVehicleContext(fleetId: string): Promise<TyreVehic
       id: `manual-${event.id}`,
       date: event.date,
       label: MANUAL_EVENT_LABEL[event.eventType],
-      result:
-        event.eventType === "AIR_SYSTEM_OK" ? "OK" : event.eventType === "AIR_SYSTEM_FAIL" ? "Failed" : null,
+      result: null,
       outcome: null,
       notes: event.notes?.trim() || null,
     })

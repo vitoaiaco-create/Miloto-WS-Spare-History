@@ -411,8 +411,8 @@ export async function dismissTyreAnomaly(
 }
 
 /**
- * Last 90 days of cross-module history (tyre interventions, alignments /
- * air system checks, Axle / Suspension / Air System spares) for one vehicle.
+ * Last 90 days of cross-module history (tyre interventions, wheel alignments,
+ * Axle / Suspension / Brake / Valve spares) for one vehicle.
  * Called when a vehicle card opens, so the overview page stays light.
  */
 export async function getTyreVehicleContext(

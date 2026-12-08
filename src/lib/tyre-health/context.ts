@@ -35,7 +35,7 @@ export type ContextIntervention = {
   baselineResetDate: string | null
 }
 
-export const CONTEXT_WORKSHOP_EVENT_LABELS = ["Wheel Alignment", "Air System Check"] as const
+export const CONTEXT_WORKSHOP_EVENT_LABELS = ["Wheel Alignment"] as const
 export type ContextWorkshopEventLabel = (typeof CONTEXT_WORKSHOP_EVENT_LABELS)[number]
 
 export type ContextWorkshopEvent = {
@@ -49,7 +49,7 @@ export type ContextWorkshopEvent = {
   notes: string | null
 }
 
-export const SPARES_SYSTEMS = ["Axle", "Suspension", "Air System"] as const
+export const SPARES_SYSTEMS = ["Axle", "Suspension", "Brake / Valve"] as const
 export type SparesSystem = (typeof SPARES_SYSTEMS)[number]
 
 /** One `mechanical_spares` line, as loaded for classification. */
@@ -66,7 +66,7 @@ export type SpareLine = {
 
 export type SpareGroupItem = { name: string; quantity: number }
 
-/** Every Axle / Suspension / Air System line issued on one job card on one day. */
+/** Every Axle / Suspension / Brake / Valve line issued on one job card on one day. */
 export type SparesGroup = {
   key: string
   date: string
@@ -103,8 +103,27 @@ export function assetMatchesFleet(assetName: string, fleetId: string): boolean {
   return toCanonicalFleetNumber(assetName) === toCanonicalFleetNumber(fleet)
 }
 
+// Parts whose failure drags or locks a wheel and scrubs its tyre. Matched on
+// the material name, because the ERP files them under a broad "Air System"
+// alongside air dryers, silencers, hoses and fittings that never affect wear.
+const BRAKE_VALVE_PATTERN =
+  /brake\s*(booster|chamber)|spring\s*brake|relay\s*valve|quick\s*release\s*valve|slack\s*adjuster/i
+const BOOSTER_PATTERN = /\bbooster\b/i
+const BRAKE_AIR_CONTEXT_PATTERN = /\b(brake|air)\b/i
+// Clutch servos are also sold as "air boosters"; they never drag a wheel.
+const CLUTCH_PATTERN = /\bclutch\b/i
+
+/** Brake booster / chamber, relay or quick release valve, or slack adjuster. */
+export function isBrakeValvePart(materialName: string): boolean {
+  if (BRAKE_VALVE_PATTERN.test(materialName)) return true
+  return (
+    BOOSTER_PATTERN.test(materialName) &&
+    BRAKE_AIR_CONTEXT_PATTERN.test(materialName) &&
+    !CLUTCH_PATTERN.test(materialName)
+  )
+}
+
 const SYSTEM_PATTERNS: readonly [SparesSystem, RegExp][] = [
-  ["Air System", /\bair\s*system/i],
   ["Suspension", /suspension/i],
   ["Axle", /\baxle/i],
 ]
@@ -119,15 +138,18 @@ function systemOf(value: string | null): SparesSystem | null {
 }
 
 /**
- * Axle / Suspension / Air System. The ERP Sub Equipment cell (the system
- * label the executive statement groups by) decides whenever it is filled;
- * a blank one falls back to the ERP Category / Sub-Category cells, then the
- * dictionary's Tier 2. Tier 1 is skipped: "3. SUSPENSION, STEERING & AXLES"
- * would pull steering parts in.
+ * `Brake / Valve` when the material name is a brake-drag / lock-up part (see
+ * `isBrakeValvePart`). Otherwise Axle / Suspension: the ERP Sub Equipment
+ * cell (the system label the executive statement groups by) decides
+ * whenever it is filled; a blank one falls back to the ERP Category /
+ * Sub-Category cells, then the dictionary's Tier 2. Tier 1 is skipped:
+ * "3. SUSPENSION, STEERING & AXLES" would pull steering parts in. Everything
+ * else, including generic Air System dryers, hoses and fittings, is null.
  */
 export function classifySpareSystem(
-  line: Pick<SpareLine, "subEquipment" | "category" | "subCategory" | "tier2">
+  line: Pick<SpareLine, "materialName" | "subEquipment" | "category" | "subCategory" | "tier2">
 ): SparesSystem | null {
+  if (isBrakeValvePart(line.materialName)) return "Brake / Valve"
   if (line.subEquipment?.trim()) return systemOf(line.subEquipment)
   return systemOf(line.category) ?? systemOf(line.subCategory) ?? systemOf(line.tier2)
 }
@@ -144,7 +166,7 @@ export function spareItemText(item: SpareGroupItem): string {
 }
 
 /**
- * Keeps only Axle / Suspension / Air System lines and collapses them by
+ * Keeps only Axle / Suspension / Brake / Valve lines and collapses them by
  * `(outwardDate, jobCardNo, system)`, so one repair with eight washers and
  * bolts reads as a single entry. Newest first.
  */

@@ -1056,8 +1056,36 @@ describe("vehicle context: asset matching and spares grouping", () => {
     expect(assetMatchesFleet("MT124", "")).toBe(false)
   })
 
-  it("keeps only Axle, Suspension and Air System spares (case-insensitive)", () => {
-    expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "AIR SYSTEM" }))).toBe("Air System")
+  it("classifies brake-drag / lock-up parts as Brake / Valve by material name", () => {
+    for (const materialName of [
+      "Brake Booster",
+      "BRAKE CHAMBER T30/30",
+      "Spring Brake Actuator",
+      "Square Relay Valve",
+      "QUICK RELEASE VALVE",
+      "Slack Adjuster LH",
+      "Air Booster, Brake",
+    ]) {
+      expect(classifySpareSystem(spare({ materialName, subEquipment: "AIR SYSTEM" })), materialName).toBe(
+        "Brake / Valve"
+      )
+    }
+    // The material name wins even when the ERP files it elsewhere.
+    expect(classifySpareSystem(spare({ materialName: "Slack Adjuster", subEquipment: "Brakes" }))).toBe(
+      "Brake / Valve"
+    )
+    // Clutch servos are "air boosters" too, but never drag a wheel.
+    expect(classifySpareSystem(spare({ materialName: "Clutch Air Booster", subEquipment: "AIR SYSTEM" }))).toBeNull()
+  })
+
+  it("drops generic Air System parts that are not brake / valve parts", () => {
+    for (const materialName of ["SILENCER, AIR DRYER 1.18361", "Air Dryer Cartridge", "Air Hose 8mm", "Push-in Fitting 10mm"]) {
+      expect(classifySpareSystem(spare({ materialName, subEquipment: "Air System" })), materialName).toBeNull()
+    }
+    expect(classifySpareSystem(spare({ materialName: "Air Hose", tier2: "Air Lines & Fittings" }))).toBeNull()
+  })
+
+  it("keeps Axle and Suspension spares from their system label (case-insensitive)", () => {
     expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "Rear Suspension" }))).toBe("Suspension")
     expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "Axles" }))).toBe("Axle")
     expect(classifySpareSystem(spare({ materialName: "x", tier2: "Axles & Hubs" }))).toBe("Axle")
@@ -1075,14 +1103,18 @@ describe("vehicle context: asset matching and spares grouping", () => {
       spare({ materialName: "Washer 16mm", quantity: 8, subEquipment: "Suspension" }),
       spare({ materialName: "Shock Absorber", tier2: "Suspension Systems" }),
       // Same job card, other system -> its own entry.
-      spare({ materialName: "Air Bag", subEquipment: "Air System" }),
+      spare({ materialName: "Square Relay Valve", subEquipment: "Air System" }),
+      spare({ materialName: "Brake Chamber", quantity: 2, subEquipment: "Air System" }),
+      // Generic air parts on the same job card -> dropped.
+      spare({ materialName: "SILENCER, AIR DRYER 1.18361", subEquipment: "Air System" }),
+      spare({ materialName: "Air Hose 8mm", subEquipment: "Air System" }),
       // Same job card + system, other day -> its own entry.
       spare({ materialName: "U-Bolt", outwardDate: "2026-11-10", subEquipment: "Suspension" }),
       // Not a tyre-relevant system -> dropped.
       spare({ materialName: "Oil Filter", subEquipment: "Engine" }),
     ])
     expect(groups.map((group) => [group.date, group.system, group.items.length])).toEqual([
-      ["2026-11-22", "Air System", 1],
+      ["2026-11-22", "Brake / Valve", 2],
       ["2026-11-22", "Suspension", 4],
       ["2026-11-10", "Suspension", 1],
     ])
@@ -1103,18 +1135,22 @@ describe("vehicle context: asset matching and spares grouping", () => {
     expect(entry?.summary).toBe("Suspension Spares · Torque Rod Bush (x2) + 3 items")
     expect(entry?.milestone).toBe("Suspension Spares · 22 Nov · Torque Rod Bush (+3 items)")
     expect(entry?.detail).toContain("Washer 16mm (x8)")
+
+    const brake = log.find((item) => item.key === `spares-${groups[0]?.key}`)
+    expect(brake?.title).toBe("Brake / Valve Spares")
+    expect(brake?.summary).toBe("Brake / Valve Spares · Square Relay Valve + 1 item")
   })
 
-  it("reads workshop results and keeps one event per date and type", () => {
+  it("reads alignment results and keeps one alignment per date", () => {
     expect(workshopResultOf("WHEEL ALIGNMENT (FAILED) - Out of Square - Axle 1: -3.5 mm/m")).toBe("Failed")
-    expect(workshopResultOf("PREVENTATIVE MAINT - AIR SYSTEM TEST OK")).toBe("OK")
+    expect(workshopResultOf("WHEEL ALIGNMENT (OK) - Out of Square - Axle 2: 1 mm/m")).toBe("OK")
     expect(workshopResultOf("COMPLETED")).toBe("OK")
     expect(workshopResultOf(null)).toBeNull()
 
     const events = dedupeWorkshopEvents([
       { id: "workshop-1", date: "2026-11-18", label: "Wheel Alignment", result: "OK", outcome: "COMPLETED", notes: null },
       { id: "manual-1", date: "2026-11-18", label: "Wheel Alignment", result: null, outcome: null, notes: "dup" },
-      { id: "manual-2", date: "2026-11-20", label: "Air System Check", result: "Failed", outcome: null, notes: null },
+      { id: "manual-2", date: "2026-11-20", label: "Wheel Alignment", result: null, outcome: null, notes: null },
     ])
     expect(events.map((event) => event.id)).toEqual(["manual-2", "workshop-1"])
   })

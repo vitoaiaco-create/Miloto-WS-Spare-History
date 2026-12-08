@@ -821,7 +821,7 @@ function ActivityLogCard({
         <p className="text-xs text-muted-foreground">
           {scope === "AXLE"
             ? "No baseline resets or swaps on this axle in the last 90 days."
-            : "No resets, swaps, workshop checks or axle / suspension / air spares in the last 90 days."}
+            : "No resets, swaps, alignments or axle / suspension / brake-valve spares in the last 90 days."}
         </p>
       ) : (
         <ol className="flex flex-col divide-y">
