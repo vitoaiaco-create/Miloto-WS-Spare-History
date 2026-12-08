@@ -193,7 +193,11 @@ export type VehicleAnalysis = {
   findings: AxleFinding[]
   swaps: SwapEvent[]
   dataChecks: DataCheck[]
-  /** Last 5 inspection dates (ASC), every position recorded on that date. */
+  /**
+   * Inspection dates (ASC) within the last 30 days of `latestDate`, every
+   * position recorded on that date. Falls back to the last 5 dates when the
+   * 30-day window holds fewer than 5.
+   */
   recentSnapshots: SnapshotRow[]
 }
 
@@ -836,7 +840,7 @@ export function analyzeVehicle(
   }
 
   const allDates = [...new Set(sorted.map((reading) => reading.inspectionDate))].sort()
-  const recentSnapshots: SnapshotRow[] = allDates.slice(-5).map((date) => {
+  const recentSnapshots: SnapshotRow[] = historyWindowDates(allDates).map((date) => {
     const row: SnapshotRow = { date, readings: {} }
     for (const reading of sorted) {
       if (reading.inspectionDate === date) {
@@ -859,6 +863,24 @@ export function analyzeVehicle(
     dataChecks,
     recentSnapshots,
   }
+}
+
+/** Days of history shown in the vehicle drawer's history table. */
+export const HISTORY_WINDOW_DAYS = 30
+/** Minimum dates shown when the 30-day window is sparse. */
+export const HISTORY_MIN_DATES = 5
+
+/**
+ * Every date within `HISTORY_WINDOW_DAYS` of the latest one; falls back to the
+ * last `HISTORY_MIN_DATES` dates when the window holds fewer than that.
+ * `dates` must be sorted ascending and unique.
+ */
+export function historyWindowDates(dates: readonly string[]): string[] {
+  const latest = dates.at(-1)
+  if (latest === undefined) return []
+  const from = addDaysIso(latest, -HISTORY_WINDOW_DAYS)
+  const windowed = dates.filter((date) => date >= from)
+  return windowed.length >= HISTORY_MIN_DATES ? windowed : dates.slice(-HISTORY_MIN_DATES)
 }
 
 /** Runs the engine for every fleet that has readings. */

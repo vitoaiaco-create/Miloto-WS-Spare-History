@@ -1,9 +1,18 @@
 "use client"
 
+import { Fragment } from "react"
+
 import { Badge } from "@/components/ui/badge"
 import { AXLE_LAYOUTS, type TyreAxleKey } from "@/lib/tyre-health/constants"
 import { formatIsoDay, formatShortDay } from "@/lib/tyre-health/messages"
-import type { AxleState, AxleStatus, VehicleAnalysis, WheelStatus } from "@/lib/tyre-health/rules"
+import type {
+  AxleState,
+  AxleStatus,
+  SnapshotRow,
+  SwapEvent,
+  VehicleAnalysis,
+  WheelStatus,
+} from "@/lib/tyre-health/rules"
 import { cn } from "@/lib/utils"
 
 export const WHEEL_TONE: Record<WheelStatus, string> = {
@@ -188,7 +197,7 @@ export function SelectedAxleSummary({
         onClick={onShowHistory}
         className="self-end text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
       >
-        Swipe for 5-trip history →
+        Swipe for 30-day history →
       </button>
     </div>
   )
@@ -201,7 +210,74 @@ function scrubTone(mmIn: number, mmOut: number): string | null {
   return null
 }
 
-/** Last-5-readings strip for one axle: is the gap static or widening? */
+const CELL = "px-1.5 py-1.5"
+
+function wheelAvg(snapshot: SnapshotRow, position: number): number | null {
+  const reading = snapshot.readings[position]
+  return reading ? (reading.mmIn + reading.mmOut) / 2 : null
+}
+
+function sideAvg(snapshot: SnapshotRow, side: readonly number[]): number | null {
+  const values = side
+    .map((position) => wheelAvg(snapshot, position))
+    .filter((value): value is number => value !== null)
+  return values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length
+}
+
+function axleGap(snapshot: SnapshotRow, left: readonly number[], right: readonly number[]): number | null {
+  const l = sideAvg(snapshot, left)
+  const r = sideAvg(snapshot, right)
+  return l !== null && r !== null ? Math.abs(l - r) : null
+}
+
+/** `-1.04` -> `-1.0`, `0.5` -> `+0.5`, never `-0.0`. */
+function formatSignedMm(value: number): string {
+  const rounded = Math.round(value * 10) / 10
+  if (rounded === 0) return "0.0"
+  return rounded > 0 ? `+${rounded.toFixed(1)}` : rounded.toFixed(1)
+}
+
+function netDropTone(value: number): string | null {
+  const rounded = Math.round(value * 10) / 10
+  if (rounded <= -3) return "font-semibold text-red-700 dark:text-red-400"
+  if (rounded <= -2) return "text-amber-700 dark:text-amber-400"
+  return null
+}
+
+function swapTooltip(swap: SwapEvent): string {
+  const parts = [
+    `Swapped ${formatShortDay(swap.movementDate)}`,
+    `P${swap.position} ${swap.prevAvg.toFixed(1)} → ${swap.currAvg.toFixed(1)}`,
+  ]
+  if (swap.visualId) parts.push(swap.visualId)
+  return parts.join(" · ")
+}
+
+type NetChange = { kind: "SWAPPED" } | { kind: "DELTA"; value: number } | { kind: "NONE" }
+
+/**
+ * One wheel's net average-tread change from its oldest to its latest reading
+ * in the displayed window; `SWAPPED` when a swap landed inside that span.
+ */
+function wheelNetChange(
+  snapshots: readonly SnapshotRow[],
+  position: number,
+  swaps: readonly SwapEvent[]
+): NetChange {
+  const dated = snapshots
+    .map((snapshot) => ({ date: snapshot.date, avg: wheelAvg(snapshot, position) }))
+    .filter((entry): entry is { date: string; avg: number } => entry.avg !== null)
+  const first = dated[0]
+  const last = dated.at(-1)
+  if (!first || !last || first === last) return { kind: "NONE" }
+  const swapped = swaps.some(
+    (swap) => swap.position === position && swap.currDate > first.date && swap.currDate <= last.date
+  )
+  if (swapped) return { kind: "SWAPPED" }
+  return { kind: "DELTA", value: last.avg - first.avg }
+}
+
+/** 30-day history for one axle: is the gap static or widening? Newest first. */
 export function TyreTrendStrip({
   vehicle,
   axleKey,
@@ -212,76 +288,145 @@ export function TyreTrendStrip({
   const definition = AXLE_LAYOUTS[vehicle.axleConfig].find((axle) => axle.key === axleKey)
   if (!definition) return null
   const positions = [...definition.left, ...definition.right]
-  const average = (snapshot: VehicleAnalysis["recentSnapshots"][number], side: readonly number[]) => {
-    const values = side
-      .map((position) => snapshot.readings[position])
-      .filter((reading) => reading !== undefined)
-      .map((reading) => (reading.mmIn + reading.mmOut) / 2)
-    return values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length
+  const snapshots = vehicle.recentSnapshots
+  const rows = [...snapshots].reverse()
+  const columnCount = positions.length + 2
+
+  const swapAt = new Map<string, SwapEvent>()
+  for (const swap of vehicle.swaps) {
+    if (swap.axleKey === axleKey) swapAt.set(`${swap.currDate}|${swap.position}`, swap)
   }
 
+  // Newest-first: the divider sits under the last post-fix row, but only when
+  // pre-fix rows are also on screen below it.
+  const resetDate = vehicle.axles.find((axle) => axle.key === axleKey)?.baselineResetDate ?? null
+  const firstPreFixIndex =
+    resetDate === null ? -1 : rows.findIndex((snapshot) => snapshot.date <= resetDate)
+  const dividerBefore = firstPreFixIndex > 0 ? firstPreFixIndex : -1
+
+  const gaps = snapshots
+    .map((snapshot) => axleGap(snapshot, definition.left, definition.right))
+    .filter((gap): gap is number => gap !== null)
+  const firstGap = gaps[0]
+  const lastGap = gaps.at(-1)
+  const gapNet = gaps.length >= 2 && firstGap !== undefined && lastGap !== undefined ? lastGap - firstGap : null
+
   return (
-    <div className="max-w-full overflow-x-auto rounded-xl border">
+    <div className="max-h-[52vh] max-w-full overflow-auto rounded-xl border">
       <table className="w-full text-[11px] sm:text-xs">
-        <thead className="bg-muted/50">
+        <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
           <tr>
-            <th className="px-1.5 py-1.5 text-left font-medium">Date</th>
+            <th className={cn(CELL, "text-left font-medium")}>Date</th>
             {positions.map((position) => (
-              <th key={position} className="px-1.5 py-1.5 text-center font-medium">
+              <th key={position} className={cn(CELL, "text-center font-medium")}>
                 P{position}
               </th>
             ))}
-            <th className="px-1.5 py-1.5 text-right font-medium">L/R Δ</th>
+            <th className={cn(CELL, "text-right font-medium")}>L/R Δ</th>
           </tr>
         </thead>
         <tbody>
-          {vehicle.recentSnapshots.length === 0 ? (
+          {rows.length === 0 ? (
             <tr>
-              <td colSpan={positions.length + 2} className="px-2 py-3 text-center text-muted-foreground">
+              <td colSpan={columnCount} className="px-2 py-3 text-center text-muted-foreground">
                 No readings yet.
               </td>
             </tr>
           ) : (
-            [...vehicle.recentSnapshots].reverse().map((snapshot) => {
-              const left = average(snapshot, definition.left)
-              const right = average(snapshot, definition.right)
-              const gap = left !== null && right !== null ? Math.abs(left - right) : null
+            rows.map((snapshot, index) => {
+              const gap = axleGap(snapshot, definition.left, definition.right)
               return (
-                <tr key={snapshot.date} className="border-t">
-                  <td className="px-1.5 py-1.5 whitespace-nowrap">{formatShortDay(snapshot.date)}</td>
-                  {positions.map((position) => {
-                    const reading = snapshot.readings[position]
-                    return (
+                <Fragment key={snapshot.date}>
+                  {index === dividerBefore && resetDate !== null ? (
+                    <tr className="border-t border-dashed border-emerald-500/40">
                       <td
-                        key={position}
-                        className={cn(
-                          "px-1.5 py-1.5 text-center font-mono whitespace-nowrap tabular-nums",
-                          reading && scrubTone(reading.mmIn, reading.mmOut)
-                        )}
+                        colSpan={columnCount}
+                        className="bg-emerald-50/60 px-2 py-1 text-center text-[10px] text-emerald-800/80 dark:bg-emerald-950/20 dark:text-emerald-300/80"
                       >
-                        {reading ? `${reading.mmIn}|${reading.mmOut}` : "—"}
+                        Baseline reset · {formatShortDay(resetDate)} (pre-fix readings below)
                       </td>
-                    )
-                  })}
-                  <td
-                    className={cn(
-                      "px-1.5 py-1.5 text-right font-mono tabular-nums",
-                      gap !== null &&
-                        gap >= 2 &&
-                        "bg-red-100 font-semibold text-red-900 dark:bg-red-950/50 dark:text-red-200",
-                      gap !== null &&
-                        gap >= 1 &&
-                        gap < 2 &&
-                        "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
-                    )}
-                  >
-                    {gap === null ? "—" : gap.toFixed(1)}
-                  </td>
-                </tr>
+                    </tr>
+                  ) : null}
+                  <tr className="border-t">
+                    <td className={cn(CELL, "whitespace-nowrap")}>{formatShortDay(snapshot.date)}</td>
+                    {positions.map((position) => {
+                      const reading = snapshot.readings[position]
+                      const swap = swapAt.get(`${snapshot.date}|${position}`)
+                      return (
+                        <td
+                          key={position}
+                          className={cn(
+                            CELL,
+                            "text-center font-mono whitespace-nowrap tabular-nums",
+                            reading && scrubTone(reading.mmIn, reading.mmOut)
+                          )}
+                        >
+                          {reading ? `${reading.mmIn}|${reading.mmOut}` : "—"}
+                          {swap ? (
+                            <span
+                              title={swapTooltip(swap)}
+                              aria-label={swapTooltip(swap)}
+                              className="ml-0.5 inline-block cursor-help rounded-sm bg-blue-100 px-0.5 align-middle text-[9px] leading-tight text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                            >
+                              ⇄
+                            </span>
+                          ) : null}
+                        </td>
+                      )
+                    })}
+                    <td
+                      className={cn(
+                        CELL,
+                        "text-right font-mono tabular-nums",
+                        gap !== null &&
+                          gap >= 2 &&
+                          "bg-red-100 font-semibold text-red-900 dark:bg-red-950/50 dark:text-red-200",
+                        gap !== null &&
+                          gap >= 1 &&
+                          gap < 2 &&
+                          "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                      )}
+                    >
+                      {gap === null ? "—" : gap.toFixed(1)}
+                    </td>
+                  </tr>
+                </Fragment>
               )
             })
           )}
         </tbody>
+        {rows.length > 0 ? (
+          <tfoot className="sticky bottom-0 z-10 bg-muted/95 backdrop-blur-xs">
+            <tr className="border-t-2">
+              <th
+                scope="row"
+                className={cn(CELL, "text-left font-medium whitespace-nowrap")}
+                title="Net average tread change, oldest → latest reading in this window"
+              >
+                30d Δ
+              </th>
+              {positions.map((position) => {
+                const net = wheelNetChange(snapshots, position, vehicle.swaps)
+                return (
+                  <td
+                    key={position}
+                    className={cn(
+                      CELL,
+                      "text-center font-mono whitespace-nowrap tabular-nums",
+                      net.kind === "SWAPPED" && "font-sans text-blue-600/80 dark:text-blue-400/80",
+                      net.kind === "DELTA" && netDropTone(net.value)
+                    )}
+                  >
+                    {net.kind === "SWAPPED" ? "Swapped" : net.kind === "DELTA" ? formatSignedMm(net.value) : "—"}
+                  </td>
+                )
+              })}
+              <td className={cn(CELL, "text-right font-mono tabular-nums")}>
+                {gapNet === null ? "—" : formatSignedMm(gapNet)}
+              </td>
+            </tr>
+          </tfoot>
+        ) : null}
       </table>
     </div>
   )

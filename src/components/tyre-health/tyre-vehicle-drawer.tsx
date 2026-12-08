@@ -42,7 +42,7 @@ import type { TyreQueueRow } from "@/lib/tyre-health/overview"
 import type { AxleStatus, VehicleAnalysis } from "@/lib/tyre-health/rules"
 import { cn } from "@/lib/utils"
 
-const VIEWS = ["Axle Map", "5-Trip History", "Handover & Swaps"] as const
+const VIEWS = ["Axle Map", "30-Day History", "Handover & Swaps"] as const
 type ViewIndex = 0 | 1 | 2
 
 /** Movement (px) before a touch is locked to a horizontal or vertical gesture. */
@@ -228,7 +228,7 @@ function VehicleCard({
               <AxlePills vehicle={vehicle} axleKey={axleKey} onSelect={setAxleKey} />
               {axleKey ? <TyreTrendStrip vehicle={vehicle} axleKey={axleKey} /> : null}
               <p className="text-[11px] text-muted-foreground">
-                Amber / red cells: edge wear (|IN − OUT|) of 2.0 / 3.0 mm or more. L/R Δ: amber 1.0–1.9, red 2.0+.
+                Amber / red cells: edge wear (|IN − OUT|) of 2.0 / 3.0 mm or more. L/R Δ: amber 1.0–1.9, red 2.0+. ⇄ marks a logged swap (hover or tap for detail). 30d Δ: net average change, oldest → latest reading.
               </p>
             </div>
           </ViewPane>

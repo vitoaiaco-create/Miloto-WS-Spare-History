@@ -428,6 +428,27 @@ describe("rules engine: static axle rules", () => {
     expect(codes(analysis, "DRIVE_1")).toContain("DROP_SINGLE:RED")
   })
 
+  it("keeps every inspection date within 30 days of the latest in recentSnapshots", () => {
+    const old = "2026-10-08" // 45 days before the latest reading
+    const inWindow = [
+      "2026-10-23", "2026-10-25", "2026-10-28", "2026-10-30", "2026-11-02", "2026-11-05",
+      "2026-11-08", "2026-11-11", "2026-11-14", "2026-11-17", "2026-11-20", "2026-11-22",
+    ]
+    const dates = [old, ...inWindow]
+    const readings = dates.flatMap((date) => readingsAt("MTL01", "TRUCK", date, truckWheels()))
+    const analysis = analyzeVehicle("MTL01", readings, [], [])
+    const shown = analysis.recentSnapshots.map((s) => s.date)
+    expect(shown).toEqual(inWindow)
+    expect(shown).not.toContain(old)
+  })
+
+  it("falls back to the last 5 readings when the 30-day window holds fewer", () => {
+    const dates = ["2026-07-01", "2026-08-01", "2026-09-01", "2026-10-01", "2026-11-05", "2026-11-25"]
+    const readings = dates.flatMap((date) => readingsAt("MTL01", "TRUCK", date, truckWheels()))
+    const analysis = analyzeVehicle("MTL01", readings, [], [])
+    expect(analysis.recentSnapshots.map((s) => s.date)).toEqual(dates.slice(-5))
+  })
+
   it("flags a 1.0 mm dual-axle L-R gap AMBER and 2.0 mm RED", () => {
     const amber = truck(truckWheels({ 5: 11, 6: 11 }))
     expect(codes(amber, "DRIVE_1")).toEqual(["LR_GAP:AMBER"])

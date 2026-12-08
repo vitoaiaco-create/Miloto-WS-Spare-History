@@ -347,7 +347,8 @@ export function buildTyreCheckSlipPdf(
     styles: { fontSize: 7, cellPadding: 1.2, halign: "center" },
     headStyles: { fillColor: [71, 85, 105], textColor: 255 },
     head: [["Date", ...positions.map((position) => `P${position}`)]],
-    body: vehicle.recentSnapshots.map((snapshot) => [
+    // Last 6 dates keep the workshop slip on a single A4 page.
+    body: vehicle.recentSnapshots.slice(-6).map((snapshot) => [
       formatIsoDay(snapshot.date),
       ...positions.map((position) => {
         const reading = snapshot.readings[position]
