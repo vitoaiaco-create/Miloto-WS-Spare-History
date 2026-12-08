@@ -14,6 +14,7 @@ import {
   planInterventionSync,
   type TyreInterventionInput,
   type TyreMovementInput,
+  type SwapEvent,
   type TyreReadingInput,
   type VehicleAnalysis,
 } from "./rules"
@@ -21,6 +22,19 @@ import type { TyreAssetType, TyreAxleKey } from "./constants"
 import { buildDispatchMessage, formatIsoDay, swapTriggerText } from "./messages"
 import { buildTyreHealthOverview, type TyreInterventionRow } from "./overview"
 import { buildTyreCheckSlipPdf, buildTyreWeeklyReportPdf } from "./report-pdf"
+import {
+  assetMatchesFleet,
+  buildVehicleActivityLog,
+  classifySpareSystem,
+  dedupeWorkshopEvents,
+  filterActivityLog,
+  groupSpares,
+  placeMilestones,
+  workshopResultOf,
+  type ActivityEntry,
+  type ContextIntervention,
+  type SpareLine,
+} from "./context"
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -978,5 +992,239 @@ describe("workshop copy", () => {
       "PULL NOW — MTL36 Drive 1 -> Workshop\nL/R imbalance: 2.0 mm (L 7.0 vs R 9.0) | mm check 30 Nov 2026"
     )
     expect(/\p{Extended_Pictographic}/u.test(message)).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Vehicle context: spares grouping, activity log, 30-day milestones
+// ---------------------------------------------------------------------------
+
+function spare(partial: Partial<SpareLine> & Pick<SpareLine, "materialName">): SpareLine {
+  return {
+    outwardDate: "2026-11-22",
+    jobCardNo: "JC-100",
+    quantity: 1,
+    subEquipment: null,
+    category: null,
+    subCategory: null,
+    tier2: null,
+    ...partial,
+  }
+}
+
+function contextIntervention(partial: Partial<ContextIntervention> & Pick<ContextIntervention, "id">): ContextIntervention {
+  return {
+    axleKey: "DRIVE_1",
+    routeTo: "WORKSHOP",
+    status: "RESOLVED",
+    issueSummary: "Drive 1 L-R gap 2.0 mm",
+    createdAt: "2026-11-20T08:00:00.000Z",
+    dispatchedAt: null,
+    resolvedAt: "2026-11-28T09:00:00.000Z",
+    resolutionNote: null,
+    baselineResetDate: null,
+    ...partial,
+  }
+}
+
+function swapEvent(partial: Partial<SwapEvent>): SwapEvent {
+  return {
+    fleetId: "MTL01",
+    axleKey: "DRIVE_2",
+    axleLabel: "Drive 2",
+    position: 8,
+    prevDate: "2026-11-17",
+    currDate: "2026-11-25",
+    prevAvg: 16,
+    currAvg: 9.5,
+    delta: -6.5,
+    direction: "DOWN",
+    movementDate: "2026-11-24",
+    movementType: "Swap",
+    visualId: "ZPC123",
+    balancedAfter: false,
+    isLatest: true,
+    ...partial,
+  }
+}
+
+describe("vehicle context: asset matching and spares grouping", () => {
+  it("matches tyre fleet ids to asset names via the ingestion canonicalizer", () => {
+    expect(assetMatchesFleet("MT124(TRAILER124)", "MT124")).toBe(true)
+    expect(assetMatchesFleet(" mtl01 ", "MTL01")).toBe(true)
+    expect(assetMatchesFleet("MTL124", "MT124")).toBe(false)
+    expect(assetMatchesFleet("MT124", "")).toBe(false)
+  })
+
+  it("keeps only Axle, Suspension and Air System spares (case-insensitive)", () => {
+    expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "AIR SYSTEM" }))).toBe("Air System")
+    expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "Rear Suspension" }))).toBe("Suspension")
+    expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "Axles" }))).toBe("Axle")
+    expect(classifySpareSystem(spare({ materialName: "x", tier2: "Axles & Hubs" }))).toBe("Axle")
+    expect(classifySpareSystem(spare({ materialName: "x", tier2: "Suspension Systems" }))).toBe("Suspension")
+    expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "Engine", tier2: "Axles & Hubs" }))).toBeNull()
+    expect(classifySpareSystem(spare({ materialName: "x", subEquipment: "Brakes" }))).toBeNull()
+    expect(classifySpareSystem(spare({ materialName: "x" }))).toBeNull()
+  })
+
+  it("collapses one repair into one entry per (date, job card, system)", () => {
+    const groups = groupSpares([
+      spare({ materialName: "Bolt M16", quantity: 4, subEquipment: "Suspension" }),
+      spare({ materialName: "Torque Rod Bush", quantity: 1, subEquipment: "Suspension" }),
+      spare({ materialName: "Torque Rod Bush", quantity: 1, subEquipment: "SUSPENSION" }),
+      spare({ materialName: "Washer 16mm", quantity: 8, subEquipment: "Suspension" }),
+      spare({ materialName: "Shock Absorber", tier2: "Suspension Systems" }),
+      // Same job card, other system -> its own entry.
+      spare({ materialName: "Air Bag", subEquipment: "Air System" }),
+      // Same job card + system, other day -> its own entry.
+      spare({ materialName: "U-Bolt", outwardDate: "2026-11-10", subEquipment: "Suspension" }),
+      // Not a tyre-relevant system -> dropped.
+      spare({ materialName: "Oil Filter", subEquipment: "Engine" }),
+    ])
+    expect(groups.map((group) => [group.date, group.system, group.items.length])).toEqual([
+      ["2026-11-22", "Air System", 1],
+      ["2026-11-22", "Suspension", 4],
+      ["2026-11-10", "Suspension", 1],
+    ])
+    const suspension = groups[1]
+    expect(suspension?.primary).toEqual({ name: "Torque Rod Bush", quantity: 2 })
+    expect(suspension?.items.map((item) => item.name)).toEqual([
+      "Torque Rod Bush",
+      "Bolt M16",
+      "Washer 16mm",
+      "Shock Absorber",
+    ])
+
+    const log = buildVehicleActivityLog({
+      context: { since: "2026-09-01", interventions: [], workshopEvents: [], spares: groups },
+      swaps: [],
+    })
+    const entry = log.find((item) => item.key === `spares-${suspension?.key}`)
+    expect(entry?.summary).toBe("Suspension Spares · Torque Rod Bush (x2) + 3 items")
+    expect(entry?.milestone).toBe("Suspension Spares · 22 Nov · Torque Rod Bush (+3 items)")
+    expect(entry?.detail).toContain("Washer 16mm (x8)")
+  })
+
+  it("reads workshop results and keeps one event per date and type", () => {
+    expect(workshopResultOf("WHEEL ALIGNMENT (FAILED) - Out of Square - Axle 1: -3.5 mm/m")).toBe("Failed")
+    expect(workshopResultOf("PREVENTATIVE MAINT - AIR SYSTEM TEST OK")).toBe("OK")
+    expect(workshopResultOf("COMPLETED")).toBe("OK")
+    expect(workshopResultOf(null)).toBeNull()
+
+    const events = dedupeWorkshopEvents([
+      { id: "workshop-1", date: "2026-11-18", label: "Wheel Alignment", result: "OK", outcome: "COMPLETED", notes: null },
+      { id: "manual-1", date: "2026-11-18", label: "Wheel Alignment", result: null, outcome: null, notes: "dup" },
+      { id: "manual-2", date: "2026-11-20", label: "Air System Check", result: "Failed", outcome: null, notes: null },
+    ])
+    expect(events.map((event) => event.id)).toEqual(["manual-2", "workshop-1"])
+  })
+})
+
+describe("vehicle context: unified activity log", () => {
+  const context = {
+    since: "2026-09-09",
+    interventions: [
+      contextIntervention({ id: 1, baselineResetDate: "2026-11-28", resolutionNote: "Wheel Alignment" }),
+      // Auto-cleared (no baseline) and active rows are not baseline resets.
+      contextIntervention({ id: 2, resolutionNote: "Auto-cleared: latest reading back within limits" }),
+      contextIntervention({ id: 3, status: "IN_WORKSHOP", resolvedAt: null }),
+      contextIntervention({ id: 4, axleKey: "STEER", baselineResetDate: "2026-10-05", resolutionNote: "Tyre Rotated" }),
+    ],
+    workshopEvents: [
+      {
+        id: "workshop-9",
+        date: "2026-11-18",
+        label: "Wheel Alignment" as const,
+        result: "OK" as const,
+        outcome: "WHEEL ALIGNMENT (OK)",
+        notes: null,
+      },
+    ],
+    spares: groupSpares([spare({ materialName: "Torque Rod Bush", subEquipment: "Suspension" })]),
+  }
+  const swaps = [
+    swapEvent({}),
+    swapEvent({ axleKey: "DRIVE_1", axleLabel: "Drive 1", position: 5, movementDate: "2026-11-02", currDate: "2026-11-03" }),
+    // Older than the 90-day window -> dropped.
+    swapEvent({ position: 9, movementDate: "2026-08-01", currDate: "2026-08-02" }),
+  ]
+  const log = buildVehicleActivityLog({ context, swaps })
+
+  it("merges all four sources newest-first", () => {
+    expect(log.map((entry) => `${entry.date} ${entry.kind}`)).toEqual([
+      "2026-11-28 BASELINE_RESET",
+      "2026-11-24 SWAP",
+      "2026-11-22 SPARES",
+      "2026-11-18 WORKSHOP_EVENT",
+      "2026-11-02 SWAP",
+      "2026-10-05 BASELINE_RESET",
+    ])
+    expect(log[0]).toMatchObject({
+      axleKey: "DRIVE_1",
+      summary: "Drive 1 · Wheel Alignment",
+      milestone: "Baseline Reset · 28 Nov · Wheel Alignment",
+    })
+    expect(log.find((entry) => entry.kind === "WORKSHOP_EVENT")).toMatchObject({
+      axleKey: null,
+      milestone: "Wheel Alignment · 18 Nov",
+    })
+    expect(log.find((entry) => entry.kind === "SPARES")?.axleKey).toBeNull()
+  })
+
+  it("filters All Vehicle vs Axle Only", () => {
+    expect(filterActivityLog(log, "ALL", "DRIVE_1")).toHaveLength(log.length)
+    expect(filterActivityLog(log, "AXLE", "DRIVE_1").map((entry) => `${entry.date} ${entry.kind}`)).toEqual([
+      "2026-11-28 BASELINE_RESET",
+      "2026-11-02 SWAP",
+    ])
+    expect(filterActivityLog(log, "AXLE", "DRIVE_2").map((entry) => entry.kind)).toEqual(["SWAP"])
+    expect(filterActivityLog(log, "AXLE", null)).toEqual([])
+  })
+})
+
+describe("vehicle context: 30-day history milestones", () => {
+  const rows = ["2026-11-30", "2026-11-25", "2026-11-17", "2026-11-10"]
+  const entry = (partial: Partial<ActivityEntry> & Pick<ActivityEntry, "key" | "kind" | "date">): ActivityEntry => ({
+    axleKey: null,
+    title: partial.key,
+    summary: partial.key,
+    milestone: partial.key,
+    detail: [],
+    ...partial,
+  })
+
+  it("slots milestones between the readings they fall between", () => {
+    const slots = placeMilestones(
+      rows,
+      [
+        entry({ key: "alignment", kind: "WORKSHOP_EVENT", date: "2026-11-18" }),
+        entry({ key: "reset", kind: "BASELINE_RESET", date: "2026-11-25", axleKey: "DRIVE_1" }),
+        entry({ key: "spares-new", kind: "SPARES", date: "2026-11-30" }),
+        entry({ key: "spares-old", kind: "SPARES", date: "2026-11-10" }),
+      ],
+      "DRIVE_1"
+    )
+    // Newest-first: slot i renders directly above row i.
+    expect(slots.map((slot) => slot.map((item) => item.key))).toEqual([
+      ["spares-new"],
+      ["reset"], // between 30 Nov (post-fix) and 25 Nov (pre-fix)
+      ["alignment"], // between 25 Nov and 17 Nov
+      ["spares-old"],
+    ])
+  })
+
+  it("excludes entries outside the displayed range, other axles' resets and swaps", () => {
+    const slots = placeMilestones(
+      rows,
+      [
+        entry({ key: "too-old", kind: "SPARES", date: "2026-11-09" }),
+        entry({ key: "too-new", kind: "WORKSHOP_EVENT", date: "2026-12-01" }),
+        entry({ key: "other-axle", kind: "BASELINE_RESET", date: "2026-11-20", axleKey: "STEER" }),
+        entry({ key: "swap", kind: "SWAP", date: "2026-11-20", axleKey: "DRIVE_1" }),
+      ],
+      "DRIVE_1"
+    )
+    expect(slots.flat()).toEqual([])
+    expect(placeMilestones([], [entry({ key: "x", kind: "SPARES", date: "2026-11-20" })], "DRIVE_1")).toEqual([])
   })
 })

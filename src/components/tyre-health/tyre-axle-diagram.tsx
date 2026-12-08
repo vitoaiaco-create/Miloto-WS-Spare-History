@@ -4,6 +4,7 @@ import { Fragment } from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { AXLE_LAYOUTS, type TyreAxleKey } from "@/lib/tyre-health/constants"
+import { placeMilestones, type ActivityEntry, type ActivityKind } from "@/lib/tyre-health/context"
 import { formatIsoDay, formatShortDay } from "@/lib/tyre-health/messages"
 import type {
   AxleState,
@@ -277,13 +278,82 @@ function wheelNetChange(
   return { kind: "DELTA", value: last.avg - first.avg }
 }
 
-/** 30-day history for one axle: is the gap static or widening? Newest first. */
+const MILESTONE_TONE: Record<Exclude<ActivityKind, "SWAP">, string> = {
+  BASELINE_RESET:
+    "border-emerald-500/40 bg-emerald-50/70 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300",
+  WORKSHOP_EVENT:
+    "border-indigo-500/40 bg-indigo-50/70 text-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-300",
+  SPARES: "border-slate-400/50 bg-slate-100/70 text-slate-700 dark:bg-slate-900/40 dark:text-slate-300",
+}
+
+function MilestoneRow({
+  entry,
+  columnCount,
+  onOpenLog,
+}: {
+  entry: ActivityEntry
+  columnCount: number
+  onOpenLog?: () => void
+}) {
+  const tone = entry.kind === "SWAP" ? MILESTONE_TONE.SPARES : MILESTONE_TONE[entry.kind]
+  return (
+    <tr className={cn("border-t border-dashed", tone)}>
+      <td colSpan={columnCount} className="p-0">
+        {onOpenLog ? (
+          <button
+            type="button"
+            onClick={onOpenLog}
+            title={[entry.summary, ...entry.detail].join(" · ")}
+            className="w-full truncate px-2 py-1 text-left text-[10px] font-medium hover:underline sm:text-[11px]"
+          >
+            {entry.milestone}
+            <span aria-hidden className="ml-1 opacity-60">
+              ›
+            </span>
+          </button>
+        ) : (
+          <p className="truncate px-2 py-1 text-[10px] font-medium sm:text-[11px]" title={entry.summary}>
+            {entry.milestone}
+          </p>
+        )}
+      </td>
+    </tr>
+  )
+}
+
+/** Baseline reset from the engine, used until the activity log has loaded. */
+function fallbackResetEntry(axle: AxleState | undefined): ActivityEntry[] {
+  if (!axle?.baselineResetDate) return []
+  return [
+    {
+      key: `fallback-reset-${axle.key}`,
+      kind: "BASELINE_RESET",
+      date: axle.baselineResetDate,
+      axleKey: axle.key,
+      title: "Baseline Reset",
+      summary: `${axle.label} baseline reset`,
+      milestone: `Baseline Reset · ${formatShortDay(axle.baselineResetDate)} (pre-fix readings below)`,
+      detail: [],
+    },
+  ]
+}
+
+/**
+ * 30-day history for one axle: is the gap static or widening? Newest first,
+ * with baseline resets, alignments / air checks and grouped spares slotted
+ * between the readings they fall between.
+ */
 export function TyreTrendStrip({
   vehicle,
   axleKey,
+  activityLog = null,
+  onOpenLog,
 }: {
   vehicle: VehicleAnalysis
   axleKey: TyreAxleKey
+  /** Null while the vehicle context is loading (or failed). */
+  activityLog?: readonly ActivityEntry[] | null
+  onOpenLog?: () => void
 }) {
   const definition = AXLE_LAYOUTS[vehicle.axleConfig].find((axle) => axle.key === axleKey)
   if (!definition) return null
@@ -297,12 +367,11 @@ export function TyreTrendStrip({
     if (swap.axleKey === axleKey) swapAt.set(`${swap.currDate}|${swap.position}`, swap)
   }
 
-  // Newest-first: the divider sits under the last post-fix row, but only when
-  // pre-fix rows are also on screen below it.
-  const resetDate = vehicle.axles.find((axle) => axle.key === axleKey)?.baselineResetDate ?? null
-  const firstPreFixIndex =
-    resetDate === null ? -1 : rows.findIndex((snapshot) => snapshot.date <= resetDate)
-  const dividerBefore = firstPreFixIndex > 0 ? firstPreFixIndex : -1
+  const milestones = placeMilestones(
+    rows.map((snapshot) => snapshot.date),
+    activityLog ?? fallbackResetEntry(vehicle.axles.find((axle) => axle.key === axleKey)),
+    axleKey
+  )
 
   const gaps = snapshots
     .map((snapshot) => axleGap(snapshot, definition.left, definition.right))
@@ -337,16 +406,14 @@ export function TyreTrendStrip({
               const gap = axleGap(snapshot, definition.left, definition.right)
               return (
                 <Fragment key={snapshot.date}>
-                  {index === dividerBefore && resetDate !== null ? (
-                    <tr className="border-t border-dashed border-emerald-500/40">
-                      <td
-                        colSpan={columnCount}
-                        className="bg-emerald-50/60 px-2 py-1 text-center text-[10px] text-emerald-800/80 dark:bg-emerald-950/20 dark:text-emerald-300/80"
-                      >
-                        Baseline reset · {formatShortDay(resetDate)} (pre-fix readings below)
-                      </td>
-                    </tr>
-                  ) : null}
+                  {(milestones[index] ?? []).map((entry) => (
+                    <MilestoneRow
+                      key={entry.key}
+                      entry={entry}
+                      columnCount={columnCount}
+                      onOpenLog={onOpenLog}
+                    />
+                  ))}
                   <tr className="border-t">
                     <td className={cn(CELL, "whitespace-nowrap")}>{formatShortDay(snapshot.date)}</td>
                     {positions.map((position) => {

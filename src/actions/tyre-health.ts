@@ -32,9 +32,11 @@ import {
   chunk,
   findActiveIntervention,
   latestInspectionDate,
+  loadTyreVehicleContext,
   runBatch,
   syncTyreInterventions,
 } from "@/lib/tyre-health/db"
+import type { TyreVehicleContext } from "@/lib/tyre-health/context"
 
 // Every action resolves to a plain `{ success, ... }` object. Raw Error
 // instances must never cross the Server -> Client boundary.
@@ -404,6 +406,24 @@ export async function dismissTyreAnomaly(
     return { success: true, data: { id } }
   } catch (error) {
     console.error("[tyre-health] dismissTyreAnomaly failed:", error)
+    return { success: false, error: toErrorMessage(error) }
+  }
+}
+
+/**
+ * Last 90 days of cross-module history (tyre interventions, alignments /
+ * air system checks, Axle / Suspension / Air System spares) for one vehicle.
+ * Called when a vehicle card opens, so the overview page stays light.
+ */
+export async function getTyreVehicleContext(
+  fleetId: string
+): Promise<TyreActionResult<TyreVehicleContext>> {
+  try {
+    await requireAdmin()
+    const id = fleetIdSchema.parse(fleetId)
+    return { success: true, data: await loadTyreVehicleContext(id) }
+  } catch (error) {
+    console.error("[tyre-health] getTyreVehicleContext failed:", error)
     return { success: false, error: toErrorMessage(error) }
   }
 }

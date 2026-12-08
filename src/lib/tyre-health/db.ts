@@ -1,16 +1,32 @@
 import "server-only"
 
-import { and, desc, eq, inArray, max, ne, or, sql } from "drizzle-orm"
+import { and, desc, eq, gte, inArray, max, ne, or, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 
 import { db } from "@/db"
 import {
+  assetsTable,
+  manualAlignmentEventsTable,
+  mechanicalSparesTable,
   tyreDataAnomaliesTable,
   tyreMmInspectionsTable,
   tyreMovementsTable,
   tyreTreadInterventionsTable,
   tyreUploadLogsTable,
+  workshopEvents,
 } from "@/db/schema"
+import { addWorkshopDays, toWorkshopDay, workshopDayStart } from "@/lib/workshop-events"
+
+import {
+  CONTEXT_WORKSHOP_EVENT_LABELS,
+  VEHICLE_CONTEXT_DAYS,
+  assetMatchesFleet,
+  dedupeWorkshopEvents,
+  groupSpares,
+  workshopResultOf,
+  type ContextWorkshopEvent,
+  type TyreVehicleContext,
+} from "./context"
 
 import { isoOfUtcDate } from "./parsers"
 import {
@@ -297,4 +313,149 @@ export async function latestInspectionDate(fleetId: string): Promise<string | nu
     .from(tyreMmInspectionsTable)
     .where(eq(tyreMmInspectionsTable.fleetId, fleetId))
   return row?.latest ?? null
+}
+
+const MANUAL_EVENT_LABEL = {
+  WHEEL_ALIGNMENT: "Wheel Alignment",
+  AIR_SYSTEM_OK: "Air System Check",
+  AIR_SYSTEM_FAIL: "Air System Check",
+} as const
+type ContextManualEventType = keyof typeof MANUAL_EVENT_LABEL
+const CONTEXT_MANUAL_EVENT_TYPES = Object.keys(MANUAL_EVENT_LABEL) as ContextManualEventType[]
+
+function isContextManualEventType(value: string): value is ContextManualEventType {
+  return value in MANUAL_EVENT_LABEL
+}
+
+/**
+ * The last `VEHICLE_CONTEXT_DAYS` of cross-module history for one tyre fleet
+ * id: its tyre interventions, wheel alignments / air system checks, and
+ * Axle / Suspension / Air System spares. Loaded on demand when a vehicle card
+ * opens, never with the overview.
+ */
+export async function loadTyreVehicleContext(fleetId: string): Promise<TyreVehicleContext> {
+  const since = addWorkshopDays(toWorkshopDay(), -VEHICLE_CONTEXT_DAYS)
+  const sinceInstant = workshopDayStart(since)
+  if (!sinceInstant) throw new Error("Could not resolve the history window")
+
+  const [interventionRows, assets] = await Promise.all([
+    loadInterventions(fleetId),
+    // The fleet list is small; matching in code reuses the ingestion
+    // canonicalizer (`MT124(TRAILER124)` -> `MT124`).
+    db.select({ id: assetsTable.id, assetName: assetsTable.assetName }).from(assetsTable),
+  ])
+  const assetIds = assets
+    .filter((asset) => assetMatchesFleet(asset.assetName, fleetId))
+    .map((asset) => asset.id)
+
+  const interventions = interventionRows
+    .filter(
+      (row) =>
+        row.status !== "RESOLVED" ||
+        (row.resolvedAt !== null && row.resolvedAt >= sinceInstant) ||
+        (row.baselineResetDate !== null && row.baselineResetDate >= since)
+    )
+    .map((row) => ({
+      id: row.id,
+      axleKey: row.axleKey,
+      routeTo: row.routeTo,
+      status: row.status,
+      issueSummary: row.issueSummary,
+      createdAt: row.createdAt.toISOString(),
+      dispatchedAt: row.dispatchedAt?.toISOString() ?? null,
+      resolvedAt: row.resolvedAt?.toISOString() ?? null,
+      resolutionNote: row.resolutionNote,
+      baselineResetDate: row.baselineResetDate,
+    }))
+
+  if (assetIds.length === 0) {
+    return { fleetId, since, interventions, workshopEvents: [], spares: [] }
+  }
+
+  const [technicianEvents, manualEvents, spareRows] = await Promise.all([
+    db
+      .select({
+        id: workshopEvents.id,
+        eventCategory: workshopEvents.eventCategory,
+        eventOutcome: workshopEvents.eventOutcome,
+        eventDate: workshopEvents.eventDate,
+      })
+      .from(workshopEvents)
+      .where(
+        and(
+          inArray(workshopEvents.assetId, assetIds),
+          inArray(workshopEvents.eventCategory, [...CONTEXT_WORKSHOP_EVENT_LABELS]),
+          gte(workshopEvents.eventDate, sinceInstant)
+        )
+      ),
+    db
+      .select({
+        id: manualAlignmentEventsTable.id,
+        date: manualAlignmentEventsTable.date,
+        eventType: manualAlignmentEventsTable.eventType,
+        notes: manualAlignmentEventsTable.notes,
+      })
+      .from(manualAlignmentEventsTable)
+      .where(
+        and(
+          inArray(manualAlignmentEventsTable.assetId, assetIds),
+          inArray(manualAlignmentEventsTable.eventType, CONTEXT_MANUAL_EVENT_TYPES),
+          gte(manualAlignmentEventsTable.date, since)
+        )
+      ),
+    db
+      .select({
+        outwardDate: mechanicalSparesTable.outwardDate,
+        jobCardNo: mechanicalSparesTable.jobCardNo,
+        materialName: mechanicalSparesTable.materialName,
+        quantity: mechanicalSparesTable.quantity,
+        subEquipment: mechanicalSparesTable.subEquipment,
+        category: mechanicalSparesTable.category,
+        subCategory: mechanicalSparesTable.subCategory,
+        tier2: mechanicalSparesTable.tier2,
+      })
+      .from(mechanicalSparesTable)
+      .where(
+        and(
+          inArray(mechanicalSparesTable.assetId, assetIds),
+          gte(mechanicalSparesTable.outwardDate, since)
+        )
+      ),
+  ])
+
+  const events: ContextWorkshopEvent[] = []
+  for (const event of technicianEvents) {
+    const label = CONTEXT_WORKSHOP_EVENT_LABELS.find((entry) => entry === event.eventCategory)
+    if (!label) continue
+    events.push({
+      id: `workshop-${event.id}`,
+      date: toWorkshopDay(event.eventDate),
+      label,
+      result: workshopResultOf(event.eventOutcome),
+      outcome: event.eventOutcome,
+      notes: null,
+    })
+  }
+  for (const event of manualEvents) {
+    if (!isContextManualEventType(event.eventType)) continue
+    events.push({
+      id: `manual-${event.id}`,
+      date: event.date,
+      label: MANUAL_EVENT_LABEL[event.eventType],
+      result:
+        event.eventType === "AIR_SYSTEM_OK" ? "OK" : event.eventType === "AIR_SYSTEM_FAIL" ? "Failed" : null,
+      outcome: null,
+      notes: event.notes?.trim() || null,
+    })
+  }
+
+  return {
+    fleetId,
+    since,
+    interventions,
+    workshopEvents: dedupeWorkshopEvents(events),
+    spares: groupSpares(
+      spareRows.map((row) => ({ ...row, quantity: Number(row.quantity) || 0 }))
+    ),
+  }
 }
