@@ -325,6 +325,43 @@ export async function dispatchTyreIntervention(
   }
 }
 
+/**
+ * Undo Dispatch: returns an accidental IN_WORKSHOP / IN_TYRE_BAY dispatch to
+ * OPEN, with `routeTo` reset to the engine's current suggestion.
+ */
+export async function cancelTyreDispatch(
+  input: z.input<typeof axleRefSchema>
+): Promise<TyreActionResult<TyreInterventionResult>> {
+  try {
+    await requireTyreHealthAccess()
+    const data = axleRefSchema.parse(input)
+    const existing = await findActiveIntervention(data.fleetId, data.axleKey)
+    if (!existing || existing.status === "OPEN") {
+      return { success: false, error: "No active dispatch to undo" }
+    }
+
+    let routeTo: TyreRoute = existing.routeTo
+    try {
+      const { finding } = await findingFor(data.fleetId, data.axleKey)
+      if (finding) routeTo = finding.routeTo
+    } catch (error) {
+      // No mm readings to re-analyse: keep the stored route.
+      console.warn("[tyre-health] cancelTyreDispatch kept the stored route:", error)
+    }
+
+    const now = new Date()
+    await db
+      .update(tyreTreadInterventionsTable)
+      .set({ status: "OPEN", routeTo, dispatchedAt: null, updatedAt: now })
+      .where(eq(tyreTreadInterventionsTable.id, existing.id))
+    revalidatePath(TYRE_PATH)
+    return { success: true, data: { id: existing.id, status: "OPEN", baselineResetDate: null } }
+  } catch (error) {
+    console.error("[tyre-health] cancelTyreDispatch failed:", error)
+    return { success: false, error: toErrorMessage(error) }
+  }
+}
+
 const resolveSchema = axleRefSchema.extend({
   note: z
     .string()

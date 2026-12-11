@@ -8,12 +8,14 @@ import {
   ClipboardCopyIcon,
   Loader2Icon,
   PrinterIcon,
+  Undo2Icon,
   WrenchIcon,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react"
 
 import {
+  cancelTyreDispatch,
   dispatchTyreIntervention,
   getTyreVehicleContext,
   resolveTyreIntervention,
@@ -469,7 +471,7 @@ function ActionCard({
   onChanged: () => void
 }) {
   const router = useRouter()
-  const [busy, setBusy] = useState<"dispatch" | "resolve" | "print" | "copy" | null>(null)
+  const [busy, setBusy] = useState<"dispatch" | "resolve" | "print" | "copy" | "undo" | null>(null)
   const [note, setNote] = useState("")
   const [showResolve, setShowResolve] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -561,6 +563,24 @@ function ActionCard({
     }
   }
 
+  const undoDispatch = async () => {
+    setBusy("undo")
+    setError(null)
+    try {
+      const result = await cancelTyreDispatch({ fleetId: vehicle.fleetId, axleKey: axle.key })
+      if (!result.success) {
+        setError(result.error)
+        return
+      }
+      toast.add({ title: `${vehicle.fleetId} ${axle.label} returned to Open`, type: "success" })
+      setNote("")
+      onChanged()
+      router.refresh()
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const printSlip = async () => {
     setBusy("print")
     try {
@@ -619,6 +639,16 @@ function ActionCard({
                 onClick={() => void printSlip()}
               >
                 {busy === "print" ? <Loader2Icon className="animate-spin" /> : <PrinterIcon />}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Undo dispatch"
+                title="Undo dispatch and return to Open"
+                disabled={busy !== null}
+                onClick={() => void undoDispatch()}
+              >
+                {busy === "undo" ? <Loader2Icon className="animate-spin" /> : <Undo2Icon />}
               </Button>
             </div>
           </div>
