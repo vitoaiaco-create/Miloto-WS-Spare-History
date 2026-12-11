@@ -13,7 +13,7 @@ import {
   tyreTreadInterventionsTable,
   tyreUploadLogsTable,
 } from "@/db/schema"
-import { requireAdmin } from "@/lib/hr-admin-auth"
+import { requireTyreHealthAccess } from "@/lib/tyre-health/auth"
 import {
   MM_MAX,
   MM_MIN,
@@ -90,7 +90,7 @@ export async function importTyreMmChunk(
   input: z.input<typeof mmChunkSchema>
 ): Promise<TyreActionResult<{ readings: number; anomalies: number }>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const data = mmChunkSchema.parse(input)
     const now = new Date()
     const statements: BatchItem<"pg">[] = []
@@ -181,7 +181,7 @@ export async function importTyreMovementsChunk(
   input: z.input<typeof movementChunkSchema>
 ): Promise<TyreActionResult<{ inserted: number }>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const data = movementChunkSchema.parse(input)
     let inserted = 0
     for (const group of chunk(data.movements, 1000)) {
@@ -223,7 +223,7 @@ export async function finalizeTyreUpload(
   input: z.input<typeof finalizeSchema>
 ): Promise<TyreActionResult<TyreUploadSummary>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const data = finalizeSchema.parse(input)
     await db.insert(tyreUploadLogsTable).values({
       fileType: data.fileType,
@@ -286,7 +286,7 @@ export async function dispatchTyreIntervention(
   input: z.input<typeof dispatchSchema>
 ): Promise<TyreActionResult<TyreInterventionResult>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const data = dispatchSchema.parse(input)
     const status: TyreInterventionStatus =
       data.routeTo === "TYRE_BAY" ? "IN_TYRE_BAY" : "IN_WORKSHOP"
@@ -341,7 +341,7 @@ export async function resolveTyreIntervention(
   input: z.input<typeof resolveSchema>
 ): Promise<TyreActionResult<TyreInterventionResult>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const data = resolveSchema.parse(input)
     const baselineResetDate = await latestInspectionDate(data.fleetId)
     if (!baselineResetDate) throw new Error(`No mm readings found for ${data.fleetId}`)
@@ -396,7 +396,7 @@ export async function dismissTyreAnomaly(
   anomalyId: number
 ): Promise<TyreActionResult<{ id: number }>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const id = anomalyIdSchema.parse(anomalyId)
     await db
       .update(tyreDataAnomaliesTable)
@@ -419,7 +419,7 @@ export async function getTyreVehicleContext(
   fleetId: string
 ): Promise<TyreActionResult<TyreVehicleContext>> {
   try {
-    await requireAdmin()
+    await requireTyreHealthAccess()
     const id = fleetIdSchema.parse(fleetId)
     return { success: true, data: await loadTyreVehicleContext(id) }
   } catch (error) {

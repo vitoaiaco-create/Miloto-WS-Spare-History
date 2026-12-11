@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   parseMmSheets,
+  parseMovementLocation,
   parseMovementPosition,
   parseMovementSheets,
   parseStrictDate,
@@ -18,6 +19,7 @@ import {
   type TyreReadingInput,
   type VehicleAnalysis,
 } from "./rules"
+import { hasTyreHealthAccess } from "./access"
 import type { TyreAssetType, TyreAxleKey } from "./constants"
 import { buildDispatchMessage, formatIsoDay, swapTriggerText } from "./messages"
 import { buildTyreHealthOverview, type TyreInterventionRow } from "./overview"
@@ -29,6 +31,7 @@ import {
   dedupeWorkshopEvents,
   filterActivityLog,
   groupSpares,
+  earlierMilestones,
   placeMilestones,
   workshopResultOf,
   type ActivityEntry,
@@ -407,6 +410,70 @@ describe("parseMovementSheets", () => {
       }),
     ])
     expect(result.maxRecordDate).toBe("2026-11-02")
+  })
+
+  it("reads a raw TyreExplor export: Moved From / Moved To, no Fleet No column", () => {
+    const rawHeader: CellPrimitive[] = [
+      "SNo",
+      "Movement Date",
+      "Movement Type",
+      "Moved From",
+      "Moved To",
+      "RFID Tag",
+      "Visual Id",
+      "Brand",
+      "Tyre Size",
+      "Tyre Pattern",
+      "TDM Inner",
+      "TDM Center",
+      "TDM Outer",
+    ]
+    const at = new Date(Date.UTC(2026, 11, 7, 9, 43, 9))
+    // The same instant as an Excel serial (cell formatted `m/d/yy h:mm`).
+    const serial = (at.getTime() - Date.UTC(1899, 11, 30)) / 86_400_000
+    const result = parseMovementSheets([
+      grid("Sheet1", rawHeader, [
+        [1, at, "Swap", "BCF4193 / MT17 / 8", "BCG9080 / MTL98 / 8", "E200", "v-300", "Bridgestone", "315/80R22.5", "M729", 10.4, 10.1, 9.8],
+        [2, serial, "Swap", "BCG9080 / MTL98 / 8", "BCF4193 / MT17 / 8", "E201", "v-301", null, null, null, "11 mm", null, "10,5"],
+      ]),
+    ])
+    expect(result.warnings).toEqual([])
+    expect(result.rowsRead).toBe(2)
+    expect(result.rowsSkipped).toBe(0)
+    expect(result.movements).toEqual([
+      expect.objectContaining({
+        movementAt: at,
+        movementType: "Swap",
+        fromFleet: "MT17",
+        fromPosition: 8,
+        toFleet: "MTL98",
+        toPosition: 8,
+        visualId: "V-300",
+        brand: "Bridgestone",
+        tdmInner: 10.4,
+        tdmOuter: 9.8,
+      }),
+      expect.objectContaining({
+        movementAt: at,
+        fromFleet: "MTL98",
+        fromPosition: 8,
+        toFleet: "MT17",
+        toPosition: 8,
+        visualId: "V-301",
+        tdmInner: 11,
+        tdmOuter: 10.5,
+      }),
+    ])
+    expect(result.movements[0].movementAt.toISOString()).toBe("2026-12-07T09:43:09.000Z")
+    expect(result.maxRecordDate).toBe("2026-12-07")
+  })
+
+  it("parses Moved From / Moved To cells", () => {
+    expect(parseMovementLocation("BCF4193 / MT17 / 8")).toEqual({ fleet: "MT17", position: 8 })
+    expect(parseMovementLocation("mtl98/3")).toEqual({ fleet: "MTL98", position: 3 })
+    expect(parseMovementLocation("BCF4193 / MT17 / S1")).toEqual({ fleet: "MT17", position: null })
+    expect(parseMovementLocation("Tyre Store")).toEqual({ fleet: "TYRESTORE", position: null })
+    expect(parseMovementLocation(null)).toEqual({ fleet: null, position: null })
   })
 
   it("parses TDM values", () => {
@@ -1262,5 +1329,53 @@ describe("vehicle context: 30-day history milestones", () => {
     )
     expect(slots.flat()).toEqual([])
     expect(placeMilestones([], [entry({ key: "x", kind: "SPARES", date: "2026-11-20" })], "DRIVE_1")).toEqual([])
+  })
+
+  describe("earlierMilestones (31–90d strip)", () => {
+    const oldest = "2026-11-10"
+
+    it("returns older alignments, spares and selected-axle resets, newest-first", () => {
+      const earlier = earlierMilestones(
+        oldest,
+        [
+          entry({ key: "spares", kind: "SPARES", date: "2026-10-13" }),
+          entry({ key: "alignment", kind: "WORKSHOP_EVENT", date: "2026-11-09" }),
+          entry({ key: "reset", kind: "BASELINE_RESET", date: "2026-10-20", axleKey: "DRIVE_1" }),
+          entry({ key: "oldest", kind: "SPARES", date: "2026-09-15" }),
+        ],
+        "DRIVE_1"
+      )
+      expect(earlier.map((item) => item.key)).toEqual(["alignment", "reset", "spares", "oldest"])
+    })
+
+    it("excludes rows on or after the oldest displayed date, other axles' resets and swaps", () => {
+      const earlier = earlierMilestones(
+        oldest,
+        [
+          entry({ key: "same-day", kind: "WORKSHOP_EVENT", date: "2026-11-10" }),
+          entry({ key: "in-table", kind: "SPARES", date: "2026-11-20" }),
+          entry({ key: "other-axle", kind: "BASELINE_RESET", date: "2026-10-20", axleKey: "STEER" }),
+          entry({ key: "swap", kind: "SWAP", date: "2026-10-20", axleKey: "DRIVE_1" }),
+        ],
+        "DRIVE_1"
+      )
+      expect(earlier).toEqual([])
+    })
+
+    it("is empty when the table has no rows", () => {
+      expect(
+        earlierMilestones(null, [entry({ key: "x", kind: "SPARES", date: "2026-10-01" })], "DRIVE_1")
+      ).toEqual([])
+    })
+  })
+})
+
+describe("tyre module access", () => {
+  it("allows admins and the tyre_tread_health module only", () => {
+    expect(hasTyreHealthAccess({ metadata: { role: "admin" } })).toBe(true)
+    expect(hasTyreHealthAccess({ metadata: { modules: ["tyre_tread_health"] } })).toBe(true)
+    expect(hasTyreHealthAccess({ metadata: { modules: ["spares_history", "workshop_analytics"] } })).toBe(false)
+    expect(hasTyreHealthAccess({ metadata: { role: "workshop_technician" } })).toBe(false)
+    expect(hasTyreHealthAccess(null)).toBe(false)
   })
 })

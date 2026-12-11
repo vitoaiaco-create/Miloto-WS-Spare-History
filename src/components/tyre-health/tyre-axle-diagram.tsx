@@ -4,7 +4,12 @@ import { Fragment } from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { AXLE_LAYOUTS, type TyreAxleKey } from "@/lib/tyre-health/constants"
-import { placeMilestones, type ActivityEntry, type ActivityKind } from "@/lib/tyre-health/context"
+import {
+  earlierMilestones,
+  placeMilestones,
+  type ActivityEntry,
+  type ActivityKind,
+} from "@/lib/tyre-health/context"
 import { formatIsoDay, formatShortDay } from "@/lib/tyre-health/messages"
 import type {
   AxleState,
@@ -373,6 +378,8 @@ export function TyreTrendStrip({
     axleKey
   )
 
+  const earlier = earlierMilestones(snapshots[0]?.date ?? null, activityLog ?? [], axleKey)
+
   const gaps = snapshots
     .map((snapshot) => axleGap(snapshot, definition.left, definition.right))
     .filter((gap): gap is number => gap !== null)
@@ -381,120 +388,170 @@ export function TyreTrendStrip({
   const gapNet = gaps.length >= 2 && firstGap !== undefined && lastGap !== undefined ? lastGap - firstGap : null
 
   return (
-    <div className="max-h-[52vh] max-w-full overflow-auto rounded-xl border">
-      <table className="w-full text-[11px] sm:text-xs">
-        <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
-          <tr>
-            <th className={cn(CELL, "text-left font-medium")}>Date</th>
-            {positions.map((position) => (
-              <th key={position} className={cn(CELL, "text-center font-medium")}>
-                P{position}
-              </th>
-            ))}
-            <th className={cn(CELL, "text-right font-medium")}>L/R Δ</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
+    <div className="flex max-w-full flex-col gap-1.5">
+      <div className="max-h-[52vh] max-w-full overflow-auto rounded-xl border">
+        <table className="w-full text-[11px] sm:text-xs">
+          <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
             <tr>
-              <td colSpan={columnCount} className="px-2 py-3 text-center text-muted-foreground">
-                No readings yet.
-              </td>
+              <th className={cn(CELL, "text-left font-medium")}>Date</th>
+              {positions.map((position) => (
+                <th key={position} className={cn(CELL, "text-center font-medium")}>
+                  P{position}
+                </th>
+              ))}
+              <th className={cn(CELL, "text-right font-medium")}>L/R Δ</th>
             </tr>
-          ) : (
-            rows.map((snapshot, index) => {
-              const gap = axleGap(snapshot, definition.left, definition.right)
-              return (
-                <Fragment key={snapshot.date}>
-                  {(milestones[index] ?? []).map((entry) => (
-                    <MilestoneRow
-                      key={entry.key}
-                      entry={entry}
-                      columnCount={columnCount}
-                      onOpenLog={onOpenLog}
-                    />
-                  ))}
-                  <tr className="border-t">
-                    <td className={cn(CELL, "whitespace-nowrap")}>{formatShortDay(snapshot.date)}</td>
-                    {positions.map((position) => {
-                      const reading = snapshot.readings[position]
-                      const swap = swapAt.get(`${snapshot.date}|${position}`)
-                      return (
-                        <td
-                          key={position}
-                          className={cn(
-                            CELL,
-                            "text-center font-mono whitespace-nowrap tabular-nums",
-                            reading && scrubTone(reading.mmIn, reading.mmOut)
-                          )}
-                        >
-                          {reading ? `${reading.mmIn}|${reading.mmOut}` : "—"}
-                          {swap ? (
-                            <span
-                              title={swapTooltip(swap)}
-                              aria-label={swapTooltip(swap)}
-                              className="ml-0.5 inline-block cursor-help rounded-sm bg-blue-100 px-0.5 align-middle text-[9px] leading-tight text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-                            >
-                              ⇄
-                            </span>
-                          ) : null}
-                        </td>
-                      )
-                    })}
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={columnCount} className="px-2 py-3 text-center text-muted-foreground">
+                  No readings yet.
+                </td>
+              </tr>
+            ) : (
+              rows.map((snapshot, index) => {
+                const gap = axleGap(snapshot, definition.left, definition.right)
+                return (
+                  <Fragment key={snapshot.date}>
+                    {(milestones[index] ?? []).map((entry) => (
+                      <MilestoneRow
+                        key={entry.key}
+                        entry={entry}
+                        columnCount={columnCount}
+                        onOpenLog={onOpenLog}
+                      />
+                    ))}
+                    <tr className="border-t">
+                      <td className={cn(CELL, "whitespace-nowrap")}>{formatShortDay(snapshot.date)}</td>
+                      {positions.map((position) => {
+                        const reading = snapshot.readings[position]
+                        const swap = swapAt.get(`${snapshot.date}|${position}`)
+                        return (
+                          <td
+                            key={position}
+                            className={cn(
+                              CELL,
+                              "text-center font-mono whitespace-nowrap tabular-nums",
+                              reading && scrubTone(reading.mmIn, reading.mmOut)
+                            )}
+                          >
+                            {reading ? `${reading.mmIn}|${reading.mmOut}` : "—"}
+                            {swap ? (
+                              <span
+                                title={swapTooltip(swap)}
+                                aria-label={swapTooltip(swap)}
+                                className="ml-0.5 inline-block cursor-help rounded-sm bg-blue-100 px-0.5 align-middle text-[9px] leading-tight text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                              >
+                                ⇄
+                              </span>
+                            ) : null}
+                          </td>
+                        )
+                      })}
+                      <td
+                        className={cn(
+                          CELL,
+                          "text-right font-mono tabular-nums",
+                          gap !== null &&
+                            gap >= 2 &&
+                            "bg-red-100 font-semibold text-red-900 dark:bg-red-950/50 dark:text-red-200",
+                          gap !== null &&
+                            gap >= 1 &&
+                            gap < 2 &&
+                            "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                        )}
+                      >
+                        {gap === null ? "—" : gap.toFixed(1)}
+                      </td>
+                    </tr>
+                  </Fragment>
+                )
+              })
+            )}
+          </tbody>
+          {rows.length > 0 ? (
+            <tfoot className="sticky bottom-0 z-10 bg-muted/95 backdrop-blur-xs">
+              <tr className="border-t-2">
+                <th
+                  scope="row"
+                  className={cn(CELL, "text-left font-medium whitespace-nowrap")}
+                  title="Net average tread change, oldest → latest reading in this window"
+                >
+                  30d Δ
+                </th>
+                {positions.map((position) => {
+                  const net = wheelNetChange(snapshots, position, vehicle.swaps)
+                  return (
                     <td
+                      key={position}
                       className={cn(
                         CELL,
-                        "text-right font-mono tabular-nums",
-                        gap !== null &&
-                          gap >= 2 &&
-                          "bg-red-100 font-semibold text-red-900 dark:bg-red-950/50 dark:text-red-200",
-                        gap !== null &&
-                          gap >= 1 &&
-                          gap < 2 &&
-                          "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                        "text-center font-mono whitespace-nowrap tabular-nums",
+                        net.kind === "SWAPPED" && "font-sans text-blue-600/80 dark:text-blue-400/80",
+                        net.kind === "DELTA" && netDropTone(net.value)
                       )}
                     >
-                      {gap === null ? "—" : gap.toFixed(1)}
+                      {net.kind === "SWAPPED" ? "Swapped" : net.kind === "DELTA" ? formatSignedMm(net.value) : "—"}
                     </td>
-                  </tr>
-                </Fragment>
-              )
-            })
-          )}
-        </tbody>
-        {rows.length > 0 ? (
-          <tfoot className="sticky bottom-0 z-10 bg-muted/95 backdrop-blur-xs">
-            <tr className="border-t-2">
-              <th
-                scope="row"
-                className={cn(CELL, "text-left font-medium whitespace-nowrap")}
-                title="Net average tread change, oldest → latest reading in this window"
-              >
-                30d Δ
-              </th>
-              {positions.map((position) => {
-                const net = wheelNetChange(snapshots, position, vehicle.swaps)
-                return (
-                  <td
-                    key={position}
-                    className={cn(
-                      CELL,
-                      "text-center font-mono whitespace-nowrap tabular-nums",
-                      net.kind === "SWAPPED" && "font-sans text-blue-600/80 dark:text-blue-400/80",
-                      net.kind === "DELTA" && netDropTone(net.value)
-                    )}
-                  >
-                    {net.kind === "SWAPPED" ? "Swapped" : net.kind === "DELTA" ? formatSignedMm(net.value) : "—"}
-                  </td>
-                )
-              })}
-              <td className={cn(CELL, "text-right font-mono tabular-nums")}>
-                {gapNet === null ? "—" : formatSignedMm(gapNet)}
-              </td>
-            </tr>
-          </tfoot>
-        ) : null}
-      </table>
+                  )
+                })}
+                <td className={cn(CELL, "text-right font-mono tabular-nums")}>
+                  {gapNet === null ? "—" : formatSignedMm(gapNet)}
+                </td>
+              </tr>
+            </tfoot>
+          ) : null}
+        </table>
+      </div>
+      {earlier.length > 0 ? <EarlierStrip entries={earlier} onOpenLog={onOpenLog} /> : null}
     </div>
+  )
+}
+
+const EARLIER_SHOWN = 3
+
+/**
+ * Milestones older than the 30-day table (the context reaches back 90 days):
+ * one compact, tappable line that opens Action & Log.
+ */
+function EarlierStrip({
+  entries,
+  onOpenLog,
+}: {
+  entries: readonly ActivityEntry[]
+  onOpenLog?: () => void
+}) {
+  const shown = entries.slice(0, EARLIER_SHOWN)
+  const more = entries.length - shown.length
+  const items = shown.map((entry) => `${entry.title} ${formatShortDay(entry.date)}`).join(" · ")
+  const title = entries.map((entry) => entry.milestone).join("\n")
+  const content = (
+    <>
+      <span className="min-w-0 truncate">
+        <span className="font-medium text-foreground">Earlier (31–90d):</span> {items}
+        {more > 0 ? ` · +${more} more` : null}
+      </span>
+      {onOpenLog ? (
+        <span className="shrink-0 font-medium text-foreground">View in Action &amp; Log ›</span>
+      ) : null}
+    </>
+  )
+  const className =
+    "flex w-full items-center justify-between gap-2 rounded-lg border border-dashed px-2 py-1.5 text-left text-[10px] text-muted-foreground sm:text-[11px]"
+
+  return onOpenLog ? (
+    <button
+      type="button"
+      onClick={onOpenLog}
+      title={title}
+      className={cn(className, "transition-colors hover:bg-muted/60")}
+    >
+      {content}
+    </button>
+  ) : (
+    <p title={title} className={className}>
+      {content}
+    </p>
   )
 }

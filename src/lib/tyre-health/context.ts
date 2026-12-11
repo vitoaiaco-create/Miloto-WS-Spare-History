@@ -408,14 +408,40 @@ export function placeMilestones(
   if (newest === undefined || oldest === undefined) return slots
 
   for (const entry of entries) {
-    const relevant =
-      (entry.kind === "BASELINE_RESET" && entry.axleKey === axleKey) ||
-      entry.kind === "WORKSHOP_EVENT" ||
-      entry.kind === "SPARES"
-    if (!relevant || entry.date < oldest || entry.date > newest) continue
+    if (!isAxleMilestone(entry, axleKey) || entry.date < oldest || entry.date > newest) continue
     const index = rowDatesNewestFirst.findIndex((date) => date <= entry.date)
     slots[index]?.push(entry)
   }
   for (const slot of slots) slot.sort((a, b) => b.date.localeCompare(a.date))
   return slots
+}
+
+/** Baseline resets on `axleKey`, plus vehicle-wide workshop events and spares. */
+function isAxleMilestone(entry: ActivityEntry, axleKey: TyreAxleKey): boolean {
+  return (
+    (entry.kind === "BASELINE_RESET" && entry.axleKey === axleKey) ||
+    entry.kind === "WORKSHOP_EVENT" ||
+    entry.kind === "SPARES"
+  )
+}
+
+/**
+ * Milestones dated strictly before the oldest row of the 30-day history table
+ * (the context window reaches back further), newest-first, for the
+ * "Earlier (31–90d)" strip. Empty when the table has no rows.
+ */
+export function earlierMilestones(
+  oldestDisplayedDate: string | null,
+  entries: readonly ActivityEntry[],
+  axleKey: TyreAxleKey
+): ActivityEntry[] {
+  if (oldestDisplayedDate === null) return []
+  return entries
+    .filter((entry) => entry.date < oldestDisplayedDate && isAxleMilestone(entry, axleKey))
+    .sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+        a.key.localeCompare(b.key)
+    )
 }

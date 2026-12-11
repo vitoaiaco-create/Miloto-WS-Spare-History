@@ -9,6 +9,7 @@ declare global {
         | "workshop_analytics"
         | "oils_servicing"
         | "logistics_analytics"
+        | "tyre_tread_health"
       )[]
     }
   }

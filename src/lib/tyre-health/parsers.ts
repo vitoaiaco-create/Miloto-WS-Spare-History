@@ -790,6 +790,11 @@ const FROM_FLEET_HEADERS = ["fleet no", "from fleet", "from fleet no", "fleet no
 const TO_FLEET_HEADERS = ["fleet no.1", "to fleet", "to fleet no", "fleet no (to)"]
 const FROM_POSITION_HEADERS = ["from position", "from pos", "position (from)"]
 const TO_POSITION_HEADERS = ["to position", "to pos", "position (to)"]
+// Raw TyreExplor exports carry `Moved From` / `Moved To` cells such as
+// `BCF4193 / MT17 / 8` (registration / fleet / position) instead of separate
+// Fleet No + Position columns.
+const FROM_LOCATION_HEADERS = ["moved from", "from location", "location from"]
+const TO_LOCATION_HEADERS = ["moved to", "to location", "location to"]
 
 function isPositionHeader(header: string): boolean {
   return /^(?:tyre |wheel )?(?:position|pos)(?: no)?(?:\.\d+)?$/.test(header)
@@ -812,6 +817,8 @@ type MovementLayout = {
   toFleet: number | null
   fromPosition: number | null
   toPosition: number | null
+  fromLocation: number | null
+  toLocation: number | null
   visual: number
   brand: number | null
   size: number | null
@@ -830,7 +837,11 @@ function detectMovementLayout(grid: SheetGrid): MovementLayout | null {
     const visual = indexOfAny(headers, VISUAL_HEADERS)
     const fromFleet = indexOfAny(headers, FROM_FLEET_HEADERS)
     const toFleet = indexOfAny(headers, TO_FLEET_HEADERS)
-    if (date === null || visual === null || (fromFleet === null && toFleet === null)) {
+    const fromLocation = indexOfAny(headers, FROM_LOCATION_HEADERS)
+    const toLocation = indexOfAny(headers, TO_LOCATION_HEADERS)
+    const hasFleetSource =
+      fromFleet !== null || toFleet !== null || fromLocation !== null || toLocation !== null
+    if (date === null || visual === null || !hasFleetSource) {
       continue
     }
 
@@ -853,6 +864,8 @@ function detectMovementLayout(grid: SheetGrid): MovementLayout | null {
       fromPosition:
         indexOfAny(headers, FROM_POSITION_HEADERS) ?? firstPositionAfter(fromFleet, toFleet),
       toPosition: indexOfAny(headers, TO_POSITION_HEADERS) ?? firstPositionAfter(toFleet, null),
+      fromLocation,
+      toLocation,
       visual,
       brand: indexOfAny(headers, BRAND_HEADERS),
       size: indexOfAny(headers, SIZE_HEADERS),
@@ -883,6 +896,41 @@ export function parseMovementPosition(
 function fleetOrNull(value: CellPrimitive | undefined): string | null {
   const id = normalizeTyreFleetId(cellText(value ?? null))
   return id === "" ? null : id
+}
+
+export type MovementLocation = {
+  fleet: string | null
+  position: number | null
+}
+
+const MOVEMENT_FLEET_RE = /^MT/
+
+/**
+ * A raw TyreExplor `Moved From` / `Moved To` cell: `BCF4193 / MT17 / 8`
+ * (registration / fleet / position) or `MT17 / 8`. The fleet is the `MT..`
+ * segment (else the middle one of three, else the first) and the position is
+ * the segment after it. A cell without `/` (e.g. `Tyre Store`) is a plain
+ * location with no wheel position.
+ */
+export function parseMovementLocation(value: CellPrimitive | undefined): MovementLocation {
+  const text = cellText(value ?? null)
+  if (text === "") return { fleet: null, position: null }
+  if (!text.includes("/")) return { fleet: fleetOrNull(text), position: null }
+
+  const parts = text
+    .split("/")
+    .map((part) => normalizeTyreFleetId(part))
+    .filter((part) => part !== "")
+  if (parts.length === 0) return { fleet: null, position: null }
+
+  let fleetIndex = parts.findIndex((part) => MOVEMENT_FLEET_RE.test(part))
+  if (fleetIndex < 0) fleetIndex = parts.length >= 3 ? 1 : 0
+  const fleet = parts[fleetIndex]
+  const positionText = parts[fleetIndex + 1]
+  return {
+    fleet,
+    position: positionText === undefined ? null : parseMovementPosition(positionText, fleet),
+  }
 }
 
 function timeOfDayMs(value: CellPrimitive | undefined): number {
@@ -920,7 +968,10 @@ function findMovementSheet(sheets: readonly SheetGrid[]): SheetGrid | null {
     sheet.name.toLowerCase().includes("daily tyre movement")
   )
   if (named) return named
-  return sheets.find((sheet) => sheet.name.toLowerCase().includes("movement")) ?? null
+  const movement = sheets.find((sheet) => sheet.name.toLowerCase().includes("movement"))
+  if (movement) return movement
+  // Raw TyreExplor exports keep the default sheet name (e.g. `Sheet1`).
+  return sheets.find((sheet) => detectMovementLayout(sheet) !== null) ?? null
 }
 
 export function parseMovementSheets(sheets: readonly SheetGrid[]): MovementParseResult {
@@ -932,7 +983,9 @@ export function parseMovementSheets(sheets: readonly SheetGrid[]): MovementParse
       rowsRead: 0,
       rowsSkipped: 0,
       maxRecordDate: null,
-      warnings: ["No 'Daily tyre movement updates' sheet was found in this workbook."],
+      warnings: [
+        "No 'Daily tyre movement updates' sheet or TyreExplor movement export was found in this workbook.",
+      ],
     }
   }
   const layout = detectMovementLayout(sheet)
@@ -942,7 +995,8 @@ export function parseMovementSheets(sheets: readonly SheetGrid[]): MovementParse
       rowsRead: 0,
       rowsSkipped: 0,
       maxRecordDate: null,
-      warnings: [`${sheet.name}: could not find the Date / Fleet No / Visual ID header row.`],
+      warnings: [`${sheet.name}: could not find the Date / Fleet No (or Moved From / Moved To) / Visual ID header row.`,
+      ],
     }
   }
 
@@ -969,20 +1023,35 @@ export function parseMovementSheets(sheets: readonly SheetGrid[]): MovementParse
         ? new Date(date.date.getTime() + timeOfDayMs(cells[layout.time]))
         : date.date
 
-    const fromFleet = layout.fromFleet === null ? null : fleetOrNull(cells[layout.fromFleet])
-    const toFleet = layout.toFleet === null ? null : fleetOrNull(cells[layout.toFleet])
+    const fromLocation =
+      layout.fromLocation === null ? null : parseMovementLocation(cells[layout.fromLocation])
+    const toLocation =
+      layout.toLocation === null ? null : parseMovementLocation(cells[layout.toLocation])
+    // Explicit Fleet No / Position columns win; `Moved From` / `Moved To` fill gaps.
+    const fromFleet =
+      (layout.fromFleet === null ? null : fleetOrNull(cells[layout.fromFleet])) ??
+      fromLocation?.fleet ??
+      null
+    const toFleet =
+      (layout.toFleet === null ? null : fleetOrNull(cells[layout.toFleet])) ??
+      toLocation?.fleet ??
+      null
     const movement: ParsedMovement = {
       movementAt,
       movementType:
         layout.type === null ? "MOVEMENT" : cellText(cells[layout.type] ?? null) || "MOVEMENT",
       fromFleet,
       fromPosition:
-        layout.fromPosition === null
+        (layout.fromPosition === null
           ? null
-          : parseMovementPosition(cells[layout.fromPosition], fromFleet),
+          : parseMovementPosition(cells[layout.fromPosition], fromFleet)) ??
+        (fromLocation?.fleet === fromFleet ? fromLocation?.position ?? null : null),
       toFleet,
       toPosition:
-        layout.toPosition === null ? null : parseMovementPosition(cells[layout.toPosition], toFleet),
+        (layout.toPosition === null
+          ? null
+          : parseMovementPosition(cells[layout.toPosition], toFleet)) ??
+        (toLocation?.fleet === toFleet ? toLocation?.position ?? null : null),
       visualId,
       brand: layout.brand === null ? null : optionalText(cells[layout.brand]),
       tyreSize: layout.size === null ? null : optionalText(cells[layout.size]),
@@ -995,7 +1064,12 @@ export function parseMovementSheets(sheets: readonly SheetGrid[]): MovementParse
     if (maxRecordDate === null || iso > maxRecordDate) maxRecordDate = iso
   }
 
-  if (layout.fromPosition === null && layout.toPosition === null) {
+  if (
+    layout.fromPosition === null &&
+    layout.toPosition === null &&
+    layout.fromLocation === null &&
+    layout.toLocation === null
+  ) {
     warnings.push(`${sheet.name}: no Position columns were recognised; swaps cannot be matched.`)
   }
 

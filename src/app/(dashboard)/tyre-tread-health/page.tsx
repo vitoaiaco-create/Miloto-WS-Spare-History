@@ -3,6 +3,7 @@ import { redirect } from "next/navigation"
 
 import { TyreHealthWorkspace } from "@/components/tyre-health/tyre-health-workspace"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { hasTyreHealthAccess } from "@/lib/tyre-health/access"
 import { getTyreHealthOverview } from "@/lib/tyre-health/db"
 import type { TyreHealthOverview } from "@/lib/tyre-health/overview"
 
@@ -13,8 +14,8 @@ export default async function TyreTreadHealthPage() {
     redirect("/sign-in")
   }
 
-  // Admin-only, like Fleet Diagnostics (the actions enforce it too).
-  if (sessionClaims?.metadata?.role !== "admin") {
+  // Admins or the `tyre_tread_health` module (the actions enforce it too).
+  if (!hasTyreHealthAccess(sessionClaims)) {
     redirect("/")
   }
 

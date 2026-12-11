@@ -18,7 +18,6 @@ import {
   MM_FILE_MAX_COLUMNS,
   MOVEMENTS_MAX_COLUMNS,
   isMmFileSheet,
-  isMovementSheet,
   parseMmSheets,
   parseMovementSheets,
   readWorkbookGrids,
@@ -76,11 +75,9 @@ async function uploadMmFile(file: File): Promise<UploadOutcome> {
 }
 
 async function uploadMovements(file: File): Promise<UploadOutcome> {
-  const grids = await readWorkbookGrids(
-    await file.arrayBuffer(),
-    MOVEMENTS_MAX_COLUMNS,
-    isMovementSheet
-  )
+  // Read every sheet: raw TyreExplor exports keep a default name such as
+  // `Sheet1`; `parseMovementSheets` picks the movement sheet by name or header.
+  const grids = await readWorkbookGrids(await file.arrayBuffer(), MOVEMENTS_MAX_COLUMNS, () => true)
   const parsed = parseMovementSheets(grids)
   if (parsed.movements.length === 0) {
     throw new Error(parsed.warnings[0] ?? "No tyre movements were found in this file.")

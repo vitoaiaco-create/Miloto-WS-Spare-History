@@ -22,6 +22,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { hasTyreHealthAccess } from "@/lib/tyre-health/access";
 import { canUseWorkshopEvents } from "@/lib/workshop-events";
 
 export default async function Home() {
@@ -42,6 +43,8 @@ export default async function Home() {
   const isAdmin = role === "admin";
   // Workshop Events is likewise role-gated (admin or workshop_technician).
   const canLogWorkshopEvents = canUseWorkshopEvents(role);
+  // Tyre Tread Health: admins or the `tyre_tread_health` module grant.
+  const canUseTyreHealth = hasTyreHealthAccess(sessionClaims);
 
   if (isOilsOnly) {
     redirect("/oils-and-servicing");
@@ -241,7 +244,7 @@ export default async function Home() {
               </Link>
             )}
 
-            {!isOilsOnly && isAdmin && (
+            {!isOilsOnly && canUseTyreHealth && (
               <Link href="/tyre-tread-health">
                 <Card className="h-full transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-900">
                   <CardHeader>
@@ -256,7 +259,7 @@ export default async function Home() {
                   <CardContent>
                     <CardDescription className="text-sm leading-relaxed">
                       Axle balance, twin pairing &amp; wear triage from the mm
-                      File and tyre movements. Admins only.
+                      File and tyre movements.
                     </CardDescription>
                   </CardContent>
                 </Card>
