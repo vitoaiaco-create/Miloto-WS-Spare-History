@@ -32,10 +32,12 @@ export const THRESHOLDS = {
   lrAmber: 1.0,
   steerRed: 2.0,
   steerAmber: 1.0,
-  scrubRed: 3.0,
-  scrubAmber: 2.0,
-  twinRed: 3.0,
-  twinAmber: 2.0,
+  /** Edge wear (|IN - OUT|) on drives/trailers: any single wheel at this gap is RED (Pull Now). */
+  scrubRed: 2.0,
+  /** Wording only: a wheel at this gap is reported as "Severe" edge wear (still RED). */
+  scrubSevere: 3.0,
+  /** Twin mismatch (|avgA - avgB|): any pair at this gap is RED (Pull Now). No Amber band. */
+  twinRed: 2.0,
   dropRed: 3.0,
   dropAmber: 2.0,
   swapDelta: 2.0,
@@ -311,7 +313,7 @@ export type EdgeBaseline = ReadonlyMap<number, number>
 
 /** Edge-wear threshold for the axle: the gap at which a single wheel alerts. */
 function edgeAlertThreshold(axle: AxleDefinition): number {
-  return axle.isSteer ? THRESHOLDS.steerAmber : THRESHOLDS.scrubAmber
+  return axle.isSteer ? THRESHOLDS.steerAmber : THRESHOLDS.scrubRed
 }
 
 /**
@@ -402,18 +404,18 @@ function evaluateStatic(
     })
   }
 
-  // Shoulder scrub: >= 3.0 on any tyre, or >= 2.0 on 2+ tyres -> RED;
-  // exactly one tyre at 2.0-2.9 -> AMBER.
+  // Shoulder scrub: any tyre at >= 2.0 mm -> RED (Pull Now). Tyres at 3.0+
+  // are reported individually as "Severe"; 2+ tyres at 2.0-2.9 are grouped.
   const scrubbed: { position: number; scrub: number }[] = []
   for (const position of positions) {
     const point = snap.get(position)
     if (!point) continue
     const scrub = mm(Math.abs(point.mmIn - point.mmOut))
     if (edgeWithinBaseline(edgeBaseline, position, scrub)) continue
-    if (scrub >= THRESHOLDS.scrubAmber) scrubbed.push({ position, scrub })
+    if (scrub >= THRESHOLDS.scrubRed) scrubbed.push({ position, scrub })
   }
   for (const { position, scrub } of scrubbed) {
-    if (scrub >= THRESHOLDS.scrubRed) {
+    if (scrub >= THRESHOLDS.scrubSevere) {
       issues.push({
         code: "SCRUB",
         severity: "RED",
@@ -423,7 +425,7 @@ function evaluateStatic(
       })
     }
   }
-  const moderate = scrubbed.filter((entry) => entry.scrub < THRESHOLDS.scrubRed)
+  const moderate = scrubbed.filter((entry) => entry.scrub < THRESHOLDS.scrubSevere)
   if (scrubbed.length >= 2 && moderate.length > 0) {
     issues.push({
       code: "SCRUB_MULTI",
@@ -442,7 +444,7 @@ function evaluateStatic(
     const { position, scrub } = moderate[0]
     issues.push({
       code: "SCRUB",
-      severity: "AMBER",
+      severity: "RED",
       positions: [position],
       value: scrub,
       message: `Uneven edge wear on P${position} (${fmt(scrub)} mm)`,
@@ -451,10 +453,10 @@ function evaluateStatic(
 
   for (const twin of metrics.twinGaps) {
     const [a, b] = twin.pair
-    if (twin.gap >= THRESHOLDS.twinAmber) {
+    if (twin.gap >= THRESHOLDS.twinRed) {
       issues.push({
         code: "TWIN_MISMATCH",
-        severity: twin.gap >= THRESHOLDS.twinRed ? "RED" : "AMBER",
+        severity: "RED",
         positions: [a, b],
         value: twin.gap,
         message: `Twin mismatch P${a}/P${b}: ${fmt(twin.gap)} mm (${fmt(snap.get(a)?.avg ?? 0)} vs ${fmt(snap.get(b)?.avg ?? 0)})`,

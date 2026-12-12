@@ -222,9 +222,9 @@ export function SelectedAxleSummary({
 }
 
 function scrubTone(mmIn: number, mmOut: number): string | null {
-  const scrub = Math.abs(mmIn - mmOut)
-  if (scrub >= 3) return "bg-red-100 text-red-900 dark:bg-red-950/50 dark:text-red-200"
-  if (scrub >= 2) return "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+  const scrub = Math.round(Math.abs(mmIn - mmOut) * 100) / 100
+  // Matches the strict rule: 2.0 mm edge wear is Pull Now (RED).
+  if (scrub >= 2) return "bg-red-100 text-red-900 dark:bg-red-950/50 dark:text-red-200"
   return null
 }
 

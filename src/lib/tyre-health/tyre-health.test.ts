@@ -555,8 +555,10 @@ describe("rules engine: static axle rules", () => {
   })
 
   it("applies the shoulder-scrub rules", () => {
-    // One tyre at 2.0 mm -> AMBER (L-R stays balanced: avg 12 vs 12).
-    expect(codes(truck(truckWheels({ 3: [13, 11] })), "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    // One tyre at 2.0 mm -> RED, Pull Now (L-R stays balanced: avg 12 vs 12).
+    expect(codes(truck(truckWheels({ 3: [13, 11] })), "DRIVE_1")).toEqual(["SCRUB:RED"])
+    // 1.5 mm stays green.
+    expect(codes(truck(truckWheels({ 3: [12.75, 11.25] })), "DRIVE_1")).toEqual([])
     // One tyre at 3.0 mm -> RED.
     expect(codes(truck(truckWheels({ 3: [13.5, 10.5] })), "DRIVE_1")).toEqual(["SCRUB:RED"])
     // Two tyres at 2.0 mm on the same axle -> RED.
@@ -565,12 +567,28 @@ describe("rules engine: static axle rules", () => {
     ])
   })
 
-  it("flags dual twin mismatch 2.0-2.9 AMBER and >= 3.0 RED", () => {
+  it("flags any dual twin mismatch of 2.0 mm or more RED (no Amber band)", () => {
     // P7 13 / P8 11 -> twin 2.0, left avg 12 = right avg 12.
-    expect(codes(truck(truckWheels({ 7: 13, 8: 11 })), "DRIVE_2")).toEqual(["TWIN_MISMATCH:AMBER"])
+    expect(codes(truck(truckWheels({ 7: 13, 8: 11 })), "DRIVE_2")).toEqual(["TWIN_MISMATCH:RED"])
+    // 1.5 mm stays green.
+    expect(codes(truck(truckWheels({ 7: 12.75, 8: 11.25 })), "DRIVE_2")).toEqual([])
     expect(codes(truck(truckWheels({ 7: 13.5, 8: 10.5 })), "DRIVE_2")).toEqual([
       "TWIN_MISMATCH:RED",
     ])
+  })
+
+  it("puts both drive axles in Pull Now for the MTL119 pattern", () => {
+    // Drive 1: single wheel 12|14. Drive 2: P7 13|11, plus twin P9 13|14
+    // (13.5) vs P10 12|11 (11.5) = 2.0 mm.
+    const analysis = truck(
+      truckWheels({ 3: [12, 14], 7: [13, 11], 9: [13, 14], 10: [12, 11] }),
+    )
+    expect(axle(analysis, "DRIVE_1").status).toBe("RED")
+    expect(codes(analysis, "DRIVE_1")).toContain("SCRUB:RED")
+    expect(axle(analysis, "DRIVE_2").status).toBe("RED")
+    expect(codes(analysis, "DRIVE_2")).toEqual(expect.arrayContaining(["SCRUB:RED", "TWIN_MISMATCH:RED"]))
+    expect(axle(analysis, "STEER").status).toBe("GREEN")
+    expect(analysis.findings.filter((f) => f.axleKey === "DRIVE_1" || f.axleKey === "DRIVE_2").every((f) => f.severity === "RED")).toBe(true)
   })
 
   it("requires a 6-tyre trailer L-R Amber to persist on 2+ consecutive readings", () => {
@@ -824,7 +842,8 @@ describe("rules engine: baseline-anchored edge wear", () => {
 
   it("flags 15|13 before it is attended", () => {
     const analysis = analyzeVehicle("MTL01", base, [], [])
-    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:RED"])
+    expect(p3(analysis)?.status).toBe("RED")
     expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
   })
 
@@ -848,6 +867,13 @@ describe("rules engine: baseline-anchored edge wear", () => {
     expect(p3(analysis)?.baselineAcknowledged).toBe(true)
   })
 
+  it("re-flags RED as soon as the gap widens just past the 2.0 mm baseline (15|12.5)", () => {
+    const slightly = [...backAgain, ...step("2026-12-15", [15, 12.5])]
+    const analysis = analyzeVehicle("MTL01", slightly, [], [reset])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:RED"])
+    expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
+  })
+
   it("re-flags edge wear once the gap widens past the baseline (15|12 = 3.0 mm)", () => {
     const analysis = analyzeVehicle("MTL01", widened, [], [reset])
     expect(codes(analysis, "DRIVE_1")).toContain("SCRUB:RED")
@@ -859,14 +885,14 @@ describe("rules engine: baseline-anchored edge wear", () => {
   it("starts a tyre swapped in after the reset fresh at 0 mm", () => {
     const swap = movement({ movementDate: "2026-12-12", toFleet: "MTL01", toPosition: 3 })
     const analysis = analyzeVehicle("MTL01", flipped, [swap], [reset])
-    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:RED"])
     expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
   })
 
   it("only tolerates the wheel that carried the gap on the reset date", () => {
     const other = [...base, ...readingsAt("MTL01", "TRUCK", "2026-12-12", truckWheels({ 3: [13, 15], 4: [15, 13] }, 14))]
     const analysis = analyzeVehicle("MTL01", other, [], [reset])
-    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:RED"])
     expect(axle(analysis, "DRIVE_1").issues[0].positions).toEqual([4])
     expect(p3(analysis)?.baselineAcknowledged).toBe(true)
   })
@@ -899,7 +925,7 @@ describe("overview, messages and PDFs", () => {
   const now = new Date(Date.UTC(2026, 11, 3, 10))
   const truck = analyzeVehicle(
     "MTL01",
-    readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({ 5: 10, 6: 10, 7: 13, 8: 11 })),
+    readingsAt("MTL01", "TRUCK", "2026-11-17", truckWheels({ 5: 10, 6: 10, 9: 11, 10: 11 })),
     [],
     []
   )

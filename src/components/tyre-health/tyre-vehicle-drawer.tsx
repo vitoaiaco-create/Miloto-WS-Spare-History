@@ -311,7 +311,7 @@ function VehicleCard({
                 />
               ) : null}
               <p className="text-[11px] text-muted-foreground">
-                Amber / red cells: edge wear (|IN − OUT|) of 2.0 / 3.0 mm or more. L/R Δ: amber 1.0–1.9, red 2.0+. ⇄ marks a logged swap (hover or tap for detail). 30d Δ: net average change, oldest → latest reading. Tap a coloured row (reset, workshop check, spares) for the full log.
+                Red cells: edge wear (|IN − OUT|) of 2.0 mm or more. L/R Δ: amber 1.0–1.9, red 2.0+. ⇄ marks a logged swap (hover or tap for detail). 30d Δ: net average change, oldest → latest reading. Tap a coloured row (reset, workshop check, spares) for the full log.
               </p>
             </div>
           </ViewPane>
