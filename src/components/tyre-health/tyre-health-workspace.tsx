@@ -45,11 +45,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "@/components/ui/toast"
 import {
   axleLabelOf,
-  interventionStatusLabelOf,
   normalizeTyreFleetId,
-  routeLabelOf,
   type TyreAxleKey,
-  type TyreRoute,
 } from "@/lib/tyre-health/constants"
 import {
   axleConfigLabel,
@@ -59,6 +56,10 @@ import {
 } from "@/lib/tyre-health/messages"
 import {
   diaryRows,
+  groupAxleLabels,
+  groupInterventionStatusLabel,
+  groupQueueByVehicle,
+  groupRouteLabel,
   isMechanicalMonitor,
   isMechanicalPull,
   type TyreDataCheckRow,
@@ -69,6 +70,7 @@ import {
   type TyreHealthOverview,
   type TyreInterventionRow,
   type TyreQueueRow,
+  type TyreVehicleQueueGroup,
 } from "@/lib/tyre-health/overview"
 import type { TyrePdfReportFilter } from "@/lib/tyre-health/report-pdf"
 import { daysBetweenIso, type VehicleAnalysis } from "@/lib/tyre-health/rules"
@@ -190,9 +192,15 @@ function returnedAfterFixTitle(fix: NonNullable<TyreQueueRow["returnedAfterFix"]
 }
 
 /** The axle was manually fixed (baseline reset) recently and has re-flagged. */
-function ReturnedAfterFixBadge({ row }: { row: TyreQueueRow }) {
-  if (!row.returnedAfterFix) return null
-  const title = returnedAfterFixTitle(row.returnedAfterFix)
+function ReturnedAfterFixBadge({
+  fix,
+  severity,
+}: {
+  fix: TyreQueueRow["returnedAfterFix"]
+  severity: TyreQueueRow["severity"]
+}) {
+  if (!fix) return null
+  const title = returnedAfterFixTitle(fix)
   return (
     <Badge
       variant="outline"
@@ -200,7 +208,7 @@ function ReturnedAfterFixBadge({ row }: { row: TyreQueueRow }) {
       aria-label={`Returned after fix: ${title}`}
       className={cn(
         "gap-1 text-[10px]",
-        row.severity === "RED"
+        severity === "RED"
           ? "border-red-500/60 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400"
           : "border-amber-500/60 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400"
       )}
@@ -211,8 +219,8 @@ function ReturnedAfterFixBadge({ row }: { row: TyreQueueRow }) {
   )
 }
 
-function RouteLabel({ route, swapMismatch }: { route: TyreRoute; swapMismatch: boolean }) {
-  if (route === "TYRE_BAY" && swapMismatch) {
+function GroupRouteLabel({ group }: { group: TyreVehicleQueueGroup }) {
+  if (group.routes.length === 1 && group.routes[0] === "TYRE_BAY" && group.swapMismatch) {
     return (
       <span className="inline-flex flex-wrap items-center gap-1 text-sm">
         Tyre Bay
@@ -222,7 +230,7 @@ function RouteLabel({ route, swapMismatch }: { route: TyreRoute; swapMismatch: b
       </span>
     )
   }
-  return <span className="text-sm">{routeLabelOf(route, swapMismatch)}</span>
+  return <span className="text-sm">{groupRouteLabel(group)}</span>
 }
 
 function IssueBullets({ issues, max = 2 }: { issues: string[]; max?: number }) {
@@ -244,20 +252,39 @@ function IssueBullets({ issues, max = 2 }: { issues: string[]; max?: number }) {
   )
 }
 
+/** One axle's issues as before; several axles get a bold `Drive 1:` prefix block each. */
+function GroupIssues({ group }: { group: TyreVehicleQueueGroup }) {
+  if (group.axles.length === 1) return <IssueBullets issues={group.axles[0].issues} />
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      {group.axles.map((axle) => (
+        <div key={axle.key} className="min-w-0">
+          <span className="text-sm font-semibold">{axle.axleLabel}:</span>
+          <IssueBullets issues={axle.issues} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function groupAssetText(group: TyreVehicleQueueGroup): string {
+  return `${groupAxleLabels(group)} · ${group.assetType === "TRUCK" ? "Truck" : "Trailer"}`
+}
+
 // ---------------------------------------------------------------------------
-// Action queue: table on md+, tappable cards below md
+// Action queue: one row per truck / trailer; table on md+, cards below md
 // ---------------------------------------------------------------------------
 
 function ActionQueue({
-  rows,
+  groups,
   emptyText,
   onOpen,
 }: {
-  rows: TyreQueueRow[]
+  groups: TyreVehicleQueueGroup[]
   emptyText: string
-  onOpen: (row: TyreQueueRow) => void
+  onOpen: (group: TyreVehicleQueueGroup) => void
 }) {
-  if (rows.length === 0) {
+  if (groups.length === 0) {
     return <p className="py-10 text-center text-sm text-muted-foreground">{emptyText}</p>
   }
   return (
@@ -275,30 +302,28 @@ function ActionQueue({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
+            {groups.map((group) => (
+              <TableRow key={group.fleetId} className="cursor-pointer" onClick={() => onOpen(group)}>
                 <TableCell className="align-top whitespace-nowrap">
-                  <span className="font-mono font-semibold">{row.fleetId}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {row.axleLabel} · {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
-                  </span>
+                  <span className="font-mono font-semibold">{group.fleetId}</span>
+                  <span className="block text-xs text-muted-foreground">{groupAssetText(group)}</span>
                 </TableCell>
                 <TableCell className="align-top">
                   <div className="flex flex-col items-start gap-1">
-                    <SeverityBadge severity={row.severity} />
-                    <ReturnedAfterFixBadge row={row} />
+                    <SeverityBadge severity={group.severity} />
+                    <ReturnedAfterFixBadge fix={group.returnedAfterFix} severity={group.severity} />
                   </div>
                 </TableCell>
                 <TableCell className="max-w-md align-top whitespace-normal">
-                  <IssueBullets issues={row.issues} />
+                  <GroupIssues group={group} />
                 </TableCell>
                 <TableCell className="align-top whitespace-nowrap">
-                  <RouteLabel route={row.routeTo} swapMismatch={row.swapMismatch} />
+                  <GroupRouteLabel group={group} />
                 </TableCell>
                 <TableCell className="align-top text-sm whitespace-nowrap">
-                  {interventionStatusLabelOf(row.interventionStatus)}
+                  {groupInterventionStatusLabel(group.axles)}
                 </TableCell>
-                <TableCell className="text-right align-top tabular-nums">{row.daysOpen}</TableCell>
+                <TableCell className="text-right align-top tabular-nums">{group.daysOpen}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -306,45 +331,45 @@ function ActionQueue({
       </div>
 
       <ul className="flex flex-col divide-y md:hidden">
-        {rows.map((row) => (
-          <li key={row.key}>
+        {groups.map((group) => (
+          <li key={group.fleetId}>
             <button
               type="button"
-              onClick={() => onOpen(row)}
+              onClick={() => onOpen(group)}
               className="flex w-full min-w-0 flex-col gap-2 p-3 text-left transition-colors hover:bg-muted/50"
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <span className="block font-mono font-bold">{row.fleetId}</span>
+                  <span className="block font-mono font-bold">{group.fleetId}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {row.axleLabel} · {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
+                    {groupAssetText(group)}
                   </span>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1">
                   <div className="flex items-center gap-2">
-                    <SeverityBadge severity={row.severity} />
-                    <span className="text-xs text-muted-foreground tabular-nums">{row.daysOpen}d</span>
+                    <SeverityBadge severity={group.severity} />
+                    <span className="text-xs text-muted-foreground tabular-nums">{group.daysOpen}d</span>
                   </div>
-                  <ReturnedAfterFixBadge row={row} />
+                  <ReturnedAfterFixBadge fix={group.returnedAfterFix} severity={group.severity} />
                 </div>
               </div>
-              <IssueBullets issues={row.issues} />
+              <GroupIssues group={group} />
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                 <span className="flex items-center gap-1">
                   Route:{" "}
                   <span
                     className={cn(
                       "font-medium text-foreground",
-                      row.swapMismatch && "text-blue-700 dark:text-blue-400"
+                      group.swapMismatch && "text-blue-700 dark:text-blue-400"
                     )}
                   >
-                    {routeLabelOf(row.routeTo, row.swapMismatch)}
+                    {groupRouteLabel(group)}
                   </span>
                 </span>
                 <span>
                   Status:{" "}
                   <span className="font-medium text-foreground">
-                    {interventionStatusLabelOf(row.interventionStatus)}
+                    {groupInterventionStatusLabel(group.axles)}
                   </span>
                 </span>
               </div>
@@ -378,14 +403,28 @@ function SwapTriggers({ row }: { row: TyreQueueRow }) {
   )
 }
 
+function GroupSwapTriggers({ group }: { group: TyreVehicleQueueGroup }) {
+  if (group.axles.length === 1) return <SwapTriggers row={group.axles[0]} />
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      {group.axles.map((axle) => (
+        <div key={axle.key} className="min-w-0">
+          <span className="text-sm font-semibold">{axle.axleLabel}:</span>
+          <SwapTriggers row={axle} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function SwapMismatches({
-  rows,
+  groups,
   onOpen,
 }: {
-  rows: TyreQueueRow[]
-  onOpen: (row: TyreQueueRow) => void
+  groups: TyreVehicleQueueGroup[]
+  onOpen: (group: TyreVehicleQueueGroup) => void
 }) {
-  if (rows.length === 0) {
+  if (groups.length === 0) {
     return (
       <p className="py-10 text-center text-sm text-muted-foreground">
         No axles are imbalanced due to tyre swaps.
@@ -407,25 +446,28 @@ function SwapMismatches({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.key} className="cursor-pointer" onClick={() => onOpen(row)}>
+            {groups.map((group) => (
+              <TableRow key={group.fleetId} className="cursor-pointer" onClick={() => onOpen(group)}>
                 <TableCell className="align-top whitespace-nowrap">
-                  <span className="font-mono font-semibold">{row.fleetId}</span>
-                  <span className="text-sm text-muted-foreground"> · {row.axleLabel}</span>
+                  <span className="font-mono font-semibold">{group.fleetId}</span>
+                  <span className="block text-xs text-muted-foreground">{groupAssetText(group)}</span>
                 </TableCell>
                 <TableCell className="align-top">
-                  <SeverityBadge severity={row.severity} />
+                  <div className="flex flex-col items-start gap-1">
+                    <SeverityBadge severity={group.severity} />
+                    <ReturnedAfterFixBadge fix={group.returnedAfterFix} severity={group.severity} />
+                  </div>
                 </TableCell>
                 <TableCell className="max-w-md align-top whitespace-normal">
-                  <IssueBullets issues={row.issues} />
+                  <GroupIssues group={group} />
                 </TableCell>
                 <TableCell className="max-w-xs align-top whitespace-normal">
-                  <SwapTriggers row={row} />
+                  <GroupSwapTriggers group={group} />
                 </TableCell>
                 <TableCell className="align-top text-sm whitespace-nowrap">
-                  {interventionStatusLabelOf(row.interventionStatus)}
+                  {groupInterventionStatusLabel(group.axles)}
                 </TableCell>
-                <TableCell className="text-right align-top tabular-nums">{row.daysOpen}</TableCell>
+                <TableCell className="text-right align-top tabular-nums">{group.daysOpen}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -433,32 +475,37 @@ function SwapMismatches({
       </div>
 
       <ul className="flex flex-col divide-y md:hidden">
-        {rows.map((row) => (
-          <li key={row.key}>
+        {groups.map((group) => (
+          <li key={group.fleetId}>
             <button
               type="button"
-              onClick={() => onOpen(row)}
+              onClick={() => onOpen(group)}
               className="flex w-full min-w-0 flex-col gap-2 p-3 text-left transition-colors hover:bg-muted/50"
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
-                <span className="min-w-0 truncate">
-                  <span className="font-mono font-bold">{row.fleetId}</span>
-                  <span className="text-xs text-muted-foreground"> · {row.axleLabel}</span>
-                </span>
-                <div className="flex shrink-0 items-center gap-2">
-                  <SeverityBadge severity={row.severity} />
-                  <span className="text-xs text-muted-foreground tabular-nums">{row.daysOpen}d</span>
+                <div className="min-w-0">
+                  <span className="block font-mono font-bold">{group.fleetId}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {groupAssetText(group)}
+                  </span>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <div className="flex items-center gap-2">
+                    <SeverityBadge severity={group.severity} />
+                    <span className="text-xs text-muted-foreground tabular-nums">{group.daysOpen}d</span>
+                  </div>
+                  <ReturnedAfterFixBadge fix={group.returnedAfterFix} severity={group.severity} />
                 </div>
               </div>
-              <IssueBullets issues={row.issues} />
+              <GroupIssues group={group} />
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-xs text-muted-foreground">Triggering swap</span>
-                <SwapTriggers row={row} />
+                <GroupSwapTriggers group={group} />
               </div>
               <span className="text-xs text-muted-foreground">
                 Status:{" "}
                 <span className="font-medium text-foreground">
-                  {interventionStatusLabelOf(row.interventionStatus)}
+                  {groupInterventionStatusLabel(group.axles)}
                 </span>
               </span>
             </button>
@@ -1112,6 +1159,16 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
     for (const row of overview.queue) map.set(row.fleetId, [...(map.get(row.fleetId) ?? []), row])
     return map
   }, [overview.queue])
+  // One row per truck / trailer in the triage tabs; counts follow the rows.
+  const pullNowGroups = useMemo(() => groupQueueByVehicle(overview.pullNow), [overview.pullNow])
+  const monitorGroups = useMemo(() => groupQueueByVehicle(overview.monitor), [overview.monitor])
+  const swapMismatchGroups = useMemo(
+    () => groupQueueByVehicle(overview.swapMismatches),
+    [overview.swapMismatches]
+  )
+  // Matches the PDF's grouped Workshop + Tyre Bay rows (a vehicle in both is in both).
+  const openItemCount =
+    groupQueueByVehicle([...overview.pullNow, ...overview.monitor]).length + swapMismatchGroups.length
   const dataChecksByFleet = useMemo(() => {
     const map = new Map<string, number>()
     for (const row of overview.dataChecks) map.set(row.fleetId, (map.get(row.fleetId) ?? 0) + 1)
@@ -1171,10 +1228,10 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
   }
 
   const pdfOptions: { value: TyrePdfReportFilter; label: string; count: number }[] = [
-    { value: "ALL_OPEN", label: "All Open Items", count: overview.queue.length },
-    { value: "PULL_NOW", label: "Pull Now Only", count: overview.kpis.pullNow },
-    { value: "MONITOR", label: "Monitor Only", count: overview.kpis.monitor },
-    { value: "SWAP_MISMATCHES", label: "Swap Mismatches Only", count: overview.kpis.swapMismatches },
+    { value: "ALL_OPEN", label: "All Open Items", count: openItemCount },
+    { value: "PULL_NOW", label: "Pull Now Only", count: pullNowGroups.length },
+    { value: "MONITOR", label: "Monitor Only", count: monitorGroups.length },
+    { value: "SWAP_MISMATCHES", label: "Swap Mismatches Only", count: swapMismatchGroups.length },
     { value: "DISPATCHED", label: "In Workshop / Bay", count: overview.kpis.inWorkshopOrBay },
   ]
 
@@ -1185,8 +1242,8 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
       <section aria-label="Tyre KPIs" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard
           label="Pull Now"
-          value={overview.kpis.pullNow}
-          detail="Mechanical Red axles"
+          value={pullNowGroups.length}
+          detail="Mechanical Red units"
           tone="red"
           icon={OctagonAlertIcon}
           active={kpiActive("red")}
@@ -1194,8 +1251,8 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
         />
         <KpiCard
           label="Monitor"
-          value={overview.kpis.monitor}
-          detail="Mechanical Amber axles"
+          value={monitorGroups.length}
+          detail="Mechanical Amber units"
           tone="amber"
           icon={TriangleAlertIcon}
           active={kpiActive("amber")}
@@ -1280,16 +1337,16 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
           <Tabs value={tab} onValueChange={(value: TabValue) => setTab(value)} className="min-w-0 gap-3">
             <TabsList className="grid h-auto! w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
               <TabsTrigger value="red" className="min-w-0 px-2 py-1.5">
-                <TabLabel tone="red" label="Pull Now" count={overview.pullNow.length} />
+                <TabLabel tone="red" label="Pull Now" count={pullNowGroups.length} />
               </TabsTrigger>
               <TabsTrigger value="amber" className="min-w-0 px-2 py-1.5">
-                <TabLabel tone="amber" label="Monitor" count={overview.monitor.length} />
+                <TabLabel tone="amber" label="Monitor" count={monitorGroups.length} />
               </TabsTrigger>
               <TabsTrigger value="data" className="min-w-0 px-2 py-1.5">
                 <TabLabel tone="slate" label="Data Checks" count={overview.dataChecks.length} />
               </TabsTrigger>
               <TabsTrigger value="swapMismatches" className="min-w-0 px-2 py-1.5">
-                <TabLabel tone="blue" label="Swap Mismatches" count={overview.swapMismatches.length} />
+                <TabLabel tone="blue" label="Swap Mismatches" count={swapMismatchGroups.length} />
               </TabsTrigger>
               <TabsTrigger value="diary" className="col-span-2 min-w-0 px-2 py-1.5 sm:col-span-1">
                 <TabLabel tone="green" label="Action Diary" count={overview.dispatchedInterventions.length} />
@@ -1297,16 +1354,16 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
             </TabsList>
             <TabsContent value="red" className="min-w-0 overflow-hidden rounded-xl border">
               <ActionQueue
-                rows={overview.pullNow}
+                groups={pullNowGroups}
                 emptyText="Nothing to pull. No axle is mechanically Red."
-                onOpen={(row) => open(row.fleetId, row.axleKey)}
+                onOpen={(group) => open(group.fleetId, group.primaryAxleKey)}
               />
             </TabsContent>
             <TabsContent value="amber" className="min-w-0 overflow-hidden rounded-xl border">
               <ActionQueue
-                rows={overview.monitor}
+                groups={monitorGroups}
                 emptyText="No axle needs monitoring."
-                onOpen={(row) => open(row.fleetId, row.axleKey)}
+                onOpen={(group) => open(group.fleetId, group.primaryAxleKey)}
               />
             </TabsContent>
             <TabsContent value="data" className="min-w-0 overflow-hidden rounded-xl border">
@@ -1314,8 +1371,8 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
             </TabsContent>
             <TabsContent value="swapMismatches" className="min-w-0 overflow-hidden rounded-xl border">
               <SwapMismatches
-                rows={overview.swapMismatches}
-                onOpen={(row) => open(row.fleetId, row.axleKey)}
+                groups={swapMismatchGroups}
+                onOpen={(group) => open(group.fleetId, group.primaryAxleKey)}
               />
             </TabsContent>
             <TabsContent value="diary" className="min-w-0 overflow-hidden rounded-xl border">

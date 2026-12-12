@@ -1,6 +1,10 @@
 import {
   TYRE_ACTIVE_INTERVENTION_STATUSES,
+  TYRE_AXLE_KEYS,
+  TYRE_ROUTES,
   axleLabelOf,
+  interventionStatusLabelOf,
+  routeLabelOf,
   type TyreAnomalyType,
   type TyreAssetType,
   type TyreAxleKey,
@@ -330,4 +334,99 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
 
 export function axleTitle(fleetId: string, axleKey: TyreAxleKey): string {
   return `${fleetId} · ${axleLabelOf(axleKey)}`
+}
+
+// ---------------------------------------------------------------------------
+// Vehicle grouping: the triage tables and the weekly PDF show one row per
+// truck / trailer, with every flagged axle folded into it. The axle-level
+// arrays above stay the source of truth (drawer, KPIs, tests).
+// ---------------------------------------------------------------------------
+
+export type TyreVehicleQueueGroup = {
+  fleetId: string
+  assetType: TyreAssetType
+  vehicleType: string
+  /** `RED` if any axle is Red, else `AMBER`. */
+  severity: TyreSeverity
+  /** Ordered by axle layout (Steer -> Drive 1 -> Drive 2 / Axle 1 -> 2 -> 3). */
+  axles: TyreQueueRow[]
+  /** Distinct routes, Workshop before Tyre Bay. */
+  routes: TyreRoute[]
+  /** True if any axle is a swap mismatch. */
+  swapMismatch: boolean
+  /** Max `daysOpen` across axles. */
+  daysOpen: number
+  /** Latest returned-after-fix across axles, if any. */
+  returnedAfterFix: TyreReturnedAfterFix | null
+  /** First OPEN axle (or first axle if all dispatched), used as initialAxle when clicked. */
+  primaryAxleKey: TyreAxleKey
+}
+
+function isUndispatched(row: TyreQueueRow): boolean {
+  return row.interventionStatus === null || row.interventionStatus === "OPEN"
+}
+
+/**
+ * Groups queue rows by `fleetId`. Groups keep the input order of each
+ * vehicle's highest-priority axle (the queue is already sorted by severity,
+ * days open, then natural fleet id); axles inside a group follow the layout.
+ */
+export function groupQueueByVehicle(rows: readonly TyreQueueRow[]): TyreVehicleQueueGroup[] {
+  const byFleet = new Map<string, TyreQueueRow[]>()
+  for (const row of rows) {
+    const axles = byFleet.get(row.fleetId)
+    if (axles) axles.push(row)
+    else byFleet.set(row.fleetId, [row])
+  }
+
+  return [...byFleet.values()].map((unordered) => {
+    const axles = [...unordered].sort(
+      (a, b) => TYRE_AXLE_KEYS.indexOf(a.axleKey) - TYRE_AXLE_KEYS.indexOf(b.axleKey)
+    )
+    const [first] = axles
+    let returnedAfterFix: TyreReturnedAfterFix | null = null
+    for (const axle of axles) {
+      const fix = axle.returnedAfterFix
+      if (fix && (returnedAfterFix === null || fix.resetDate > returnedAfterFix.resetDate)) {
+        returnedAfterFix = fix
+      }
+    }
+    return {
+      fleetId: first.fleetId,
+      assetType: first.assetType,
+      vehicleType: first.vehicleType,
+      severity: axles.some((axle) => axle.severity === "RED") ? "RED" : "AMBER",
+      axles,
+      routes: TYRE_ROUTES.filter((route) => axles.some((axle) => axle.routeTo === route)),
+      swapMismatch: axles.some((axle) => axle.swapMismatch),
+      daysOpen: Math.max(...axles.map((axle) => axle.daysOpen)),
+      returnedAfterFix,
+      primaryAxleKey: (axles.find(isUndispatched) ?? first).axleKey,
+    }
+  })
+}
+
+/**
+ * One label when every axle shares a status (`Open`, `In Workshop`), else a
+ * compact count summary in first-seen order: `1 Open · 1 In Workshop`.
+ */
+export function groupInterventionStatusLabel(axles: readonly TyreQueueRow[]): string {
+  const counts = new Map<string, number>()
+  for (const axle of axles) {
+    const label = interventionStatusLabelOf(axle.interventionStatus)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  if (counts.size === 1) return [...counts.keys()][0]
+  return [...counts].map(([label, count]) => `${count} ${label}`).join(" · ")
+}
+
+/** `Workshop`, `Tyre Bay` (+ swap suffix), or `Workshop & Tyre Bay` when mixed. */
+export function groupRouteLabel(group: Pick<TyreVehicleQueueGroup, "routes" | "swapMismatch">): string {
+  if (group.routes.length === 1) return routeLabelOf(group.routes[0], group.swapMismatch)
+  return "Workshop & Tyre Bay"
+}
+
+/** `Drive 1, Drive 2` */
+export function groupAxleLabels(group: Pick<TyreVehicleQueueGroup, "axles">): string {
+  return group.axles.map((axle) => axle.axleLabel).join(", ")
 }

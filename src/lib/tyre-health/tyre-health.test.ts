@@ -22,7 +22,16 @@ import {
 import { hasTyreHealthAccess, isTyreOnlyUser } from "./access"
 import type { TyreAssetType, TyreAxleKey } from "./constants"
 import { buildDispatchMessage, formatIsoDay, swapTriggerText } from "./messages"
-import { buildTyreHealthOverview, diaryRows, isDispatched, type TyreInterventionRow } from "./overview"
+import {
+  buildTyreHealthOverview,
+  diaryRows,
+  groupInterventionStatusLabel,
+  groupQueueByVehicle,
+  groupRouteLabel,
+  isDispatched,
+  type TyreInterventionRow,
+  type TyreQueueRow,
+} from "./overview"
 import {
   TYRE_PDF_FILTERS,
   buildTyreCheckSlipPdf,
@@ -1722,5 +1731,106 @@ describe("tyre module access", () => {
     expect(isTyreOnlyUser({ metadata: { modules: [] } })).toBe(false)
     expect(isTyreOnlyUser({ metadata: {} })).toBe(false)
     expect(isTyreOnlyUser(null)).toBe(false)
+  })
+})
+
+describe("triage queue grouped by vehicle", () => {
+  const queueRow = (partial: Partial<TyreQueueRow> & Pick<TyreQueueRow, "fleetId" | "axleKey">): TyreQueueRow => ({
+    key: `${partial.fleetId}|${partial.axleKey}`,
+    assetType: "TRUCK",
+    vehicleType: "Horse",
+    axleLabel: partial.axleKey,
+    severity: "RED",
+    issueSummary: "Edge wear",
+    issues: ["Edge wear"],
+    routeTo: "WORKSHOP",
+    swapMismatch: false,
+    triggeringSwaps: [],
+    latestDate: "2026-12-01",
+    interventionId: null,
+    interventionStatus: "OPEN",
+    daysOpen: 1,
+    returnedAfterFix: null,
+    ...partial,
+  })
+
+  // Input already sorted as the overview sorts it (Drive 2 first: more days open).
+  const rows: TyreQueueRow[] = [
+    queueRow({
+      fleetId: "MTL36",
+      axleKey: "DRIVE_2",
+      axleLabel: "Drive 2",
+      interventionStatus: "IN_WORKSHOP",
+      daysOpen: 9,
+      issues: ["Twin mismatch P7/P8"],
+      returnedAfterFix: { resetDate: "2026-11-20", note: "Re-paired", by: "Shiva" },
+    }),
+    queueRow({
+      fleetId: "MTL40",
+      axleKey: "STEER",
+      axleLabel: "Steer",
+      interventionStatus: null,
+      daysOpen: 4,
+    }),
+    queueRow({
+      fleetId: "MTL36",
+      axleKey: "DRIVE_1",
+      axleLabel: "Drive 1",
+      severity: "AMBER",
+      interventionStatus: "OPEN",
+      daysOpen: 3,
+      issues: ["Edge wear P3"],
+    }),
+  ]
+
+  it("merges a vehicle's axles into one group ordered by layout", () => {
+    const groups = groupQueueByVehicle(rows)
+    expect(groups.map((group) => group.fleetId)).toEqual(["MTL36", "MTL40"])
+
+    const [mtl36] = groups
+    expect(mtl36.axles.map((axle) => axle.axleKey)).toEqual(["DRIVE_1", "DRIVE_2"])
+    expect(mtl36).toMatchObject({
+      assetType: "TRUCK",
+      severity: "RED",
+      primaryAxleKey: "DRIVE_1",
+      daysOpen: 9,
+      routes: ["WORKSHOP"],
+      swapMismatch: false,
+      returnedAfterFix: { resetDate: "2026-11-20" },
+    })
+    expect(groupInterventionStatusLabel(mtl36.axles)).toBe("1 Open · 1 In Workshop")
+    expect(groupRouteLabel(mtl36)).toBe("Workshop")
+  })
+
+  it("passes single-axle vehicles through with their own status label", () => {
+    const mtl40 = groupQueueByVehicle(rows)[1]
+    expect(mtl40.axles).toHaveLength(1)
+    expect(mtl40).toMatchObject({ severity: "RED", primaryAxleKey: "STEER", daysOpen: 4, returnedAfterFix: null })
+    expect(groupInterventionStatusLabel(mtl40.axles)).toBe("Not dispatched")
+    expect(groupInterventionStatusLabel([rows[0]])).toBe("In Workshop")
+  })
+
+  it("falls back to the first axle when every axle is dispatched, and flags mixed routes", () => {
+    const [group] = groupQueueByVehicle([
+      queueRow({ fleetId: "MT05", axleKey: "AXLE_3", interventionStatus: "IN_TYRE_BAY", routeTo: "TYRE_BAY", severity: "AMBER" }),
+      queueRow({ fleetId: "MT05", axleKey: "AXLE_1", interventionStatus: "IN_WORKSHOP", severity: "AMBER" }),
+    ])
+    expect(group).toMatchObject({ primaryAxleKey: "AXLE_1", severity: "AMBER", routes: ["WORKSHOP", "TYRE_BAY"] })
+    expect(groupRouteLabel(group)).toBe("Workshop & Tyre Bay")
+  })
+
+  it("builds the weekly PDF from grouped rows", () => {
+    const now = new Date(Date.UTC(2026, 11, 3, 10))
+    const overview = buildTyreHealthOverview({
+      now,
+      vehicles: [],
+      interventions: [],
+      anomalies: [],
+      syncedThrough: { mmFile: null, movements: null },
+    })
+    const withRows = { ...overview, pullNow: rows.filter((row) => row.severity === "RED"), monitor: [rows[2]], queue: rows }
+    for (const filter of TYRE_PDF_FILTERS) {
+      expect(buildTyreWeeklyReportPdf(withRows, now, filter).pageCount).toBeGreaterThan(0)
+    }
   })
 })

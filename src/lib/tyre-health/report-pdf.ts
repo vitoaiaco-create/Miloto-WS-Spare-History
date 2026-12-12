@@ -13,14 +13,18 @@ import {
   type PttPdfResult,
   type Rgb,
 } from "../ptt/report-pdf"
-import {
-  AXLE_LAYOUTS,
-  axleLabelOf,
-  interventionStatusLabelOf,
-  routeLabelOf,
-} from "./constants"
+import { AXLE_LAYOUTS, axleLabelOf, interventionStatusLabelOf } from "./constants"
 import { formatIsoDay, swapTriggerText } from "./messages"
-import type { TyreHealthOverview, TyreInterventionRow, TyreQueueRow } from "./overview"
+import {
+  groupAxleLabels,
+  groupInterventionStatusLabel,
+  groupQueueByVehicle,
+  groupRouteLabel,
+  type TyreHealthOverview,
+  type TyreInterventionRow,
+  type TyreQueueRow,
+  type TyreVehicleQueueGroup,
+} from "./overview"
 import { daysBetweenIso, type VehicleAnalysis } from "./rules"
 
 // jsPDF outputs of the Tyre Tread Health module, sharing the PTT exports'
@@ -90,8 +94,24 @@ function daysSince(iso: string | null, today: string): string {
   return String(Math.max(0, daysBetweenIso(iso.slice(0, 10), today)))
 }
 
-function severityCell(row: TyreQueueRow): string {
-  return row.severity === "RED" ? "RED" : "AMBER"
+function severityCell(group: TyreVehicleQueueGroup): string {
+  return group.severity === "RED" ? "RED" : "AMBER"
+}
+
+/** `MTL36 · Drive 1, Drive 2` */
+function groupAssetCell(group: TyreVehicleQueueGroup): string {
+  return pdfText(`${group.fleetId} · ${groupAxleLabels(group)}`)
+}
+
+/**
+ * Lines per axle; with several axles each block is prefixed `Drive 1:` so
+ * every flagged axle reads cleanly in one vehicle row.
+ */
+function perAxleCell(group: TyreVehicleQueueGroup, lines: (axle: TyreQueueRow) => string[]): string {
+  if (group.axles.length === 1) return pdfText(lines(group.axles[0]).join("\n"))
+  return pdfText(
+    group.axles.map((axle) => [`${axle.axleLabel}:`, ...lines(axle)].join("\n")).join("\n")
+  )
 }
 
 function paintSeverityColumn(column: number) {
@@ -132,8 +152,8 @@ export const TYRE_PDF_FILTERS: readonly TyrePdfReportFilter[] = [
 /** Printed in the PDF header so the reader knows which slice it covers. */
 export const TYRE_PDF_FILTER_LABEL: Record<TyrePdfReportFilter, string> = {
   ALL_OPEN: "All open items",
-  PULL_NOW: "Pull Now only (Mechanical Red axles)",
-  MONITOR: "Monitor only (Mechanical Amber axles)",
+  PULL_NOW: "Pull Now only (Mechanical Red units)",
+  MONITOR: "Monitor only (Mechanical Amber units)",
   SWAP_MISMATCHES: "Swap Mismatches only (Tyre Bay)",
   DISPATCHED: "In Workshop / Tyre Bay only",
 }
@@ -164,6 +184,7 @@ type TableDefaults = {
 type SectionDrawer = (doc: jsPDF, y: number, defaults: TableDefaults) => number
 
 function mechanicalSection(title: string, rows: TyreQueueRow[], emptyText: string): SectionDrawer {
+  const groups = groupQueueByVehicle(rows)
   return (doc, top, defaults) => {
     const y = sectionTitle(doc, top, title)
     autoTable(doc, {
@@ -172,15 +193,17 @@ function mechanicalSection(title: string, rows: TyreQueueRow[], emptyText: strin
       head: [["Asset & Axle", "Status", "Plain-English Issue", "Route To", "Intervention", "Days Open"]],
       columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 42 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
       body:
-        rows.length === 0
+        groups.length === 0
           ? emptyRow(emptyText, 6)
-          : rows.map((row) => [
-              pdfText(`${row.fleetId} · ${row.axleLabel}`),
-              severityCell(row),
-              pdfText(row.issueSummary),
-              pdfText(routeLabelOf(row.routeTo, row.swapMismatch)),
-              interventionStatusLabelOf(row.interventionStatus),
-              String(row.daysOpen),
+          : groups.map((group) => [
+              groupAssetCell(group),
+              severityCell(group),
+              group.axles.length === 1
+                ? pdfText(group.axles[0].issueSummary)
+                : perAxleCell(group, (axle) => [axle.issueSummary]),
+              pdfText(groupRouteLabel(group)),
+              pdfText(groupInterventionStatusLabel(group.axles)),
+              String(group.daysOpen),
             ]),
       didParseCell: paintSeverityColumn(1),
     })
@@ -189,6 +212,7 @@ function mechanicalSection(title: string, rows: TyreQueueRow[], emptyText: strin
 }
 
 function swapMismatchSection(rows: TyreQueueRow[]): SectionDrawer {
+  const groups = groupQueueByVehicle(rows)
   return (doc, top, defaults) => {
     const y = sectionTitle(doc, top, "Tyre Bay — Swap Mismatches")
     autoTable(doc, {
@@ -197,19 +221,19 @@ function swapMismatchSection(rows: TyreQueueRow[]): SectionDrawer {
       head: [["Asset & Axle", "Status", "Imbalance Created", "Triggering Swap", "Intervention", "Days Open"]],
       columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 62 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
       body:
-        rows.length === 0
+        groups.length === 0
           ? emptyRow("No axles are imbalanced due to tyre swaps.", 6)
-          : rows.map((row) => [
-              pdfText(`${row.fleetId} · ${row.axleLabel}`),
-              severityCell(row),
-              pdfText(row.issues.map((issue) => `• ${issue}`).join("\n")),
-              pdfText(
-                row.triggeringSwaps.length === 0
-                  ? `Swap on ${formatIsoDay(row.latestDate)}`
-                  : row.triggeringSwaps.map((swap) => swapTriggerText(swap, { ascii: true })).join("\n")
+          : groups.map((group) => [
+              groupAssetCell(group),
+              severityCell(group),
+              perAxleCell(group, (axle) => axle.issues.map((issue) => `• ${issue}`)),
+              perAxleCell(group, (axle) =>
+                axle.triggeringSwaps.length === 0
+                  ? [`Swap on ${formatIsoDay(axle.latestDate)}`]
+                  : axle.triggeringSwaps.map((swap) => swapTriggerText(swap, { ascii: true }))
               ),
-              interventionStatusLabelOf(row.interventionStatus),
-              String(row.daysOpen),
+              pdfText(groupInterventionStatusLabel(group.axles)),
+              String(group.daysOpen),
             ]),
       didParseCell: paintSeverityColumn(1),
     })
@@ -290,9 +314,9 @@ export function buildTyreWeeklyReportPdf(
     generatedAt
   )
   const kpiBottom = drawKpiStrip(doc, headerBottom + 4, [
-    kpi("Pull Now (Red axles)", overview.kpis.pullNow, RED_FILL, RED_TEXT),
-    kpi("Monitor (Amber axles)", overview.kpis.monitor, AMBER_FILL, AMBER_TEXT),
-    kpi("Swap Mismatches (Tyre Bay)", overview.kpis.swapMismatches, BLUE_FILL, BLUE_TEXT),
+    kpi("Pull Now (Red units)", groupQueueByVehicle(overview.pullNow).length, RED_FILL, RED_TEXT),
+    kpi("Monitor (Amber units)", groupQueueByVehicle(overview.monitor).length, AMBER_FILL, AMBER_TEXT),
+    kpi("Swap Mismatches (Tyre Bay)", groupQueueByVehicle(overview.swapMismatches).length, BLUE_FILL, BLUE_TEXT),
     kpi("In Workshop / Tyre Bay", overview.kpis.inWorkshopOrBay, BLUE_FILL, BLUE_TEXT),
     kpi("Resolved (This Month)", overview.kpis.resolvedThisMonth, GREEN_FILL, GREEN_TEXT),
   ])
@@ -309,11 +333,11 @@ export function buildTyreWeeklyReportPdf(
     switch (filter) {
       case "PULL_NOW":
         return [
-          mechanicalSection("Workshop — Pull Now (Mechanical Red Axles)", overview.pullNow, "No axle is mechanically Red."),
+          mechanicalSection("Workshop — Pull Now (Mechanical Red Units)", overview.pullNow, "No axle is mechanically Red."),
         ]
       case "MONITOR":
         return [
-          mechanicalSection("Workshop — Monitor (Mechanical Amber Axles)", overview.monitor, "No axle needs monitoring."),
+          mechanicalSection("Workshop — Monitor (Mechanical Amber Units)", overview.monitor, "No axle needs monitoring."),
         ]
       case "SWAP_MISMATCHES":
         return [swapMismatchSection(overview.swapMismatches)]
@@ -322,7 +346,7 @@ export function buildTyreWeeklyReportPdf(
       case "ALL_OPEN":
         return [
           mechanicalSection(
-            "Workshop — Mechanical Red / Amber Axles",
+            "Workshop — Mechanical Red / Amber Units",
             [...overview.pullNow, ...overview.monitor],
             "No axles are mechanically flagged."
           ),
