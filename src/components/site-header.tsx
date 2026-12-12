@@ -5,6 +5,7 @@ import Link from "next/link";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
+import { TYRE_HEALTH_PATH, isTyreOnlyUser } from "@/lib/tyre-health/access";
 import { canUseWorkshopEvents } from "@/lib/workshop-events";
 
 export async function SiteHeader() {
@@ -13,7 +14,14 @@ export async function SiteHeader() {
   const isOilsOnly = role === "oils_only";
   const allowedModules = sessionClaims?.metadata?.modules || [];
   const isAdmin = role === "admin";
-  const homeHref = isOilsOnly ? "/oils-and-servicing" : "/";
+  // Tyre-only users get a single-purpose header: logo -> Tyre Tread Health,
+  // and no links to other modules.
+  const isTyreOnly = isTyreOnlyUser(sessionClaims);
+  const homeHref = isOilsOnly
+    ? "/oils-and-servicing"
+    : isTyreOnly
+      ? TYRE_HEALTH_PATH
+      : "/";
 
   const showSparesHistory =
     Boolean(userId) &&
@@ -46,7 +54,7 @@ export async function SiteHeader() {
           </span>
         </Link>
         <div className="ml-2 flex shrink-0 items-center gap-2">
-          {userId ? (
+          {userId && !isTyreOnly ? (
             <nav className="hidden items-center gap-1 sm:flex">
               {showSparesHistory ? (
                 <Button

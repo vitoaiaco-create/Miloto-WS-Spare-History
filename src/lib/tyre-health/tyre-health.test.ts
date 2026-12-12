@@ -19,7 +19,7 @@ import {
   type TyreReadingInput,
   type VehicleAnalysis,
 } from "./rules"
-import { hasTyreHealthAccess } from "./access"
+import { hasTyreHealthAccess, isTyreOnlyUser } from "./access"
 import type { TyreAssetType, TyreAxleKey } from "./constants"
 import { buildDispatchMessage, formatIsoDay, swapTriggerText } from "./messages"
 import { buildTyreHealthOverview, diaryRows, isDispatched, type TyreInterventionRow } from "./overview"
@@ -1478,5 +1478,20 @@ describe("tyre module access", () => {
     expect(hasTyreHealthAccess({ metadata: { modules: ["spares_history", "workshop_analytics"] } })).toBe(false)
     expect(hasTyreHealthAccess({ metadata: { role: "workshop_technician" } })).toBe(false)
     expect(hasTyreHealthAccess(null)).toBe(false)
+  })
+
+  it("isolates only non-admins whose sole module is tyre_tread_health", () => {
+    expect(isTyreOnlyUser({ metadata: { modules: ["tyre_tread_health"] } })).toBe(true)
+    expect(
+      isTyreOnlyUser({ metadata: { role: "workshop_technician", modules: ["tyre_tread_health"] } })
+    ).toBe(true)
+    expect(isTyreOnlyUser({ metadata: { role: "admin", modules: ["tyre_tread_health"] } })).toBe(false)
+    expect(
+      isTyreOnlyUser({ metadata: { modules: ["tyre_tread_health", "spares_history"] } })
+    ).toBe(false)
+    expect(isTyreOnlyUser({ metadata: { modules: ["spares_history"] } })).toBe(false)
+    expect(isTyreOnlyUser({ metadata: { modules: [] } })).toBe(false)
+    expect(isTyreOnlyUser({ metadata: {} })).toBe(false)
+    expect(isTyreOnlyUser(null)).toBe(false)
   })
 })
