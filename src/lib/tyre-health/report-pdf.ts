@@ -114,14 +114,165 @@ function interventionLabel(row: TyreInterventionRow): string {
   return `${row.fleetId} · ${axleLabelOf(row.axleKey)}`
 }
 
-export function tyreWeeklyReportFileName(generatedAt: Date): string {
-  return `Tyre_Tread_Health_Weekly_${format(generatedAt, "yyyy-MM-dd")}.pdf`
+export type TyrePdfReportFilter =
+  | "ALL_OPEN"
+  | "PULL_NOW"
+  | "MONITOR"
+  | "SWAP_MISMATCHES"
+  | "DISPATCHED"
+
+export const TYRE_PDF_FILTERS: readonly TyrePdfReportFilter[] = [
+  "ALL_OPEN",
+  "PULL_NOW",
+  "MONITOR",
+  "SWAP_MISMATCHES",
+  "DISPATCHED",
+]
+
+/** Printed in the PDF header so the reader knows which slice it covers. */
+export const TYRE_PDF_FILTER_LABEL: Record<TyrePdfReportFilter, string> = {
+  ALL_OPEN: "All open items",
+  PULL_NOW: "Pull Now only (Mechanical Red axles)",
+  MONITOR: "Monitor only (Mechanical Amber axles)",
+  SWAP_MISMATCHES: "Swap Mismatches only (Tyre Bay)",
+  DISPATCHED: "In Workshop / Tyre Bay only",
 }
 
-/** 1-click weekly A4 executive / workshop summary. */
+const FILTER_FILE_SUFFIX: Record<TyrePdfReportFilter, string> = {
+  ALL_OPEN: "",
+  PULL_NOW: "_PullNow",
+  MONITOR: "_Monitor",
+  SWAP_MISMATCHES: "_SwapMismatches",
+  DISPATCHED: "_InWorkshopBay",
+}
+
+export function tyreWeeklyReportFileName(
+  generatedAt: Date,
+  filter: TyrePdfReportFilter = "ALL_OPEN"
+): string {
+  return `Tyre_Tread_Health_Weekly_${format(generatedAt, "yyyy-MM-dd")}${FILTER_FILE_SUFFIX[filter]}.pdf`
+}
+
+type TableDefaults = {
+  margin: { top: number; left: number; right: number; bottom: number }
+  tableWidth: number
+  styles: { fontSize: number; cellPadding: number; overflow: "linebreak" }
+  headStyles: { fillColor: Rgb; textColor: number }
+}
+
+/** Draws a section title + table at `y`; returns the table's bottom. */
+type SectionDrawer = (doc: jsPDF, y: number, defaults: TableDefaults) => number
+
+function mechanicalSection(title: string, rows: TyreQueueRow[], emptyText: string): SectionDrawer {
+  return (doc, top, defaults) => {
+    const y = sectionTitle(doc, top, title)
+    autoTable(doc, {
+      ...defaults,
+      startY: y + 2,
+      head: [["Asset & Axle", "Status", "Plain-English Issue", "Route To", "Intervention", "Days Open"]],
+      columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 42 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
+      body:
+        rows.length === 0
+          ? emptyRow(emptyText, 6)
+          : rows.map((row) => [
+              pdfText(`${row.fleetId} · ${row.axleLabel}`),
+              severityCell(row),
+              pdfText(row.issueSummary),
+              pdfText(routeLabelOf(row.routeTo, row.swapMismatch)),
+              interventionStatusLabelOf(row.interventionStatus),
+              String(row.daysOpen),
+            ]),
+      didParseCell: paintSeverityColumn(1),
+    })
+    return lastTableBottom(doc, y)
+  }
+}
+
+function swapMismatchSection(rows: TyreQueueRow[]): SectionDrawer {
+  return (doc, top, defaults) => {
+    const y = sectionTitle(doc, top, "Tyre Bay — Swap Mismatches")
+    autoTable(doc, {
+      ...defaults,
+      startY: y + 2,
+      head: [["Asset & Axle", "Status", "Imbalance Created", "Triggering Swap", "Intervention", "Days Open"]],
+      columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 62 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
+      body:
+        rows.length === 0
+          ? emptyRow("No axles are imbalanced due to tyre swaps.", 6)
+          : rows.map((row) => [
+              pdfText(`${row.fleetId} · ${row.axleLabel}`),
+              severityCell(row),
+              pdfText(row.issues.map((issue) => `• ${issue}`).join("\n")),
+              pdfText(
+                row.triggeringSwaps.length === 0
+                  ? `Swap on ${formatIsoDay(row.latestDate)}`
+                  : row.triggeringSwaps.map((swap) => swapTriggerText(swap, { ascii: true })).join("\n")
+              ),
+              interventionStatusLabelOf(row.interventionStatus),
+              String(row.daysOpen),
+            ]),
+      didParseCell: paintSeverityColumn(1),
+    })
+    return lastTableBottom(doc, y)
+  }
+}
+
+function dispatchedSection(rows: TyreInterventionRow[], today: string): SectionDrawer {
+  return (doc, top, defaults) => {
+    const y = sectionTitle(doc, top, "Active Workshop / Tyre Bay Interventions")
+    autoTable(doc, {
+      ...defaults,
+      startY: y + 2,
+      head: [["Asset & Axle", "Severity", "Status", "Dispatched", "Days Open", "Issue"]],
+      columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 2: { cellWidth: 26 }, 3: { cellWidth: 26 }, 4: { cellWidth: 18, halign: "right" } },
+      body:
+        rows.length === 0
+          ? emptyRow("Nothing is currently in the workshop or tyre bay.", 6)
+          : rows.map((row) => [
+              pdfText(interventionLabel(row)),
+              row.severity,
+              interventionStatusLabelOf(row.status),
+              formatIsoDay(row.dispatchedAt),
+              daysSince(row.createdAt, today),
+              pdfText(row.issueSummary),
+            ]),
+    })
+    return lastTableBottom(doc, y)
+  }
+}
+
+function resolvedSection(rows: TyreInterventionRow[]): SectionDrawer {
+  return (doc, top, defaults) => {
+    const y = sectionTitle(doc, top, "Resolved Fixes This Period")
+    autoTable(doc, {
+      ...defaults,
+      startY: y + 2,
+      head: [["Asset & Axle", "Severity", "Resolved", "Baseline Reset", "Resolution Note"]],
+      columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 2: { cellWidth: 26 }, 3: { cellWidth: 28 } },
+      body:
+        rows.length === 0
+          ? emptyRow("No fixes were closed in the last 7 days.", 5)
+          : rows.map((row) => [
+              pdfText(interventionLabel(row)),
+              row.severity,
+              formatIsoDay(row.resolvedAt),
+              formatIsoDay(row.baselineResetDate),
+              pdfText(row.resolutionNote ?? ""),
+            ]),
+    })
+    return lastTableBottom(doc, y)
+  }
+}
+
+/**
+ * 1-click weekly A4 executive / workshop summary. `filter` narrows the
+ * tables to one status slice (named in the header and the file name);
+ * the KPI strip always shows the whole picture.
+ */
 export function buildTyreWeeklyReportPdf(
   overview: TyreHealthOverview,
-  generatedAt: Date = new Date()
+  generatedAt: Date = new Date(),
+  filter: TyrePdfReportFilter = "ALL_OPEN"
 ): PttPdfResult {
   const title = TYRE_WEEKLY_REPORT_TITLE
   const doc = newTyreDoc(title, "landscape")
@@ -133,7 +284,7 @@ export function buildTyreWeeklyReportPdf(
     doc,
     pdfText(title),
     [
-      `Period: ${formatIsoDay(periodStart)} - ${formatIsoDay(today)}`,
+      `Report: ${TYRE_PDF_FILTER_LABEL[filter]}   |   Period: ${formatIsoDay(periodStart)} - ${formatIsoDay(today)}`,
       `mm File synced through: ${formatIsoDay(overview.syncedThrough.mmFile)}   |   Movements synced through: ${formatIsoDay(overview.syncedThrough.movements)}`,
     ],
     generatedAt
@@ -146,105 +297,54 @@ export function buildTyreWeeklyReportPdf(
     kpi("Resolved (This Month)", overview.kpis.resolvedThisMonth, GREEN_FILL, GREEN_TEXT),
   ])
 
-  const tableDefaults = {
+  const tableDefaults: TableDefaults = {
     margin: { top: 14, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: FOOTER_RESERVE },
     tableWidth: printable,
-    styles: { fontSize: 8, cellPadding: 1.6, overflow: "linebreak" as const },
-    headStyles: { fillColor: [30, 41, 59] as Rgb, textColor: 255 },
+    styles: { fontSize: 8, cellPadding: 1.6, overflow: "linebreak" },
+    headStyles: { fillColor: [30, 41, 59], textColor: 255 },
   }
 
   // Workshop (mechanical) and Tyre Bay (swap mismatch) actions stay apart.
-  const mechanical = [...overview.pullNow, ...overview.monitor]
-  let y = sectionTitle(doc, kpiBottom + 9, "Workshop — Mechanical Red / Amber Axles")
-  autoTable(doc, {
-    ...tableDefaults,
-    startY: y + 2,
-    head: [["Asset & Axle", "Status", "Plain-English Issue", "Route To", "Intervention", "Days Open"]],
-    columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 42 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
-    body:
-      mechanical.length === 0
-        ? emptyRow("No axles are mechanically flagged.", 6)
-        : mechanical.map((row) => [
-            pdfText(`${row.fleetId} · ${row.axleLabel}`),
-            severityCell(row),
-            pdfText(row.issueSummary),
-            pdfText(routeLabelOf(row.routeTo, row.swapMismatch)),
-            interventionStatusLabelOf(row.interventionStatus),
-            String(row.daysOpen),
-          ]),
-    didParseCell: paintSeverityColumn(1),
-  })
+  const sections: SectionDrawer[] = (() => {
+    switch (filter) {
+      case "PULL_NOW":
+        return [
+          mechanicalSection("Workshop — Pull Now (Mechanical Red Axles)", overview.pullNow, "No axle is mechanically Red."),
+        ]
+      case "MONITOR":
+        return [
+          mechanicalSection("Workshop — Monitor (Mechanical Amber Axles)", overview.monitor, "No axle needs monitoring."),
+        ]
+      case "SWAP_MISMATCHES":
+        return [swapMismatchSection(overview.swapMismatches)]
+      case "DISPATCHED":
+        return [dispatchedSection(overview.dispatchedInterventions, today)]
+      case "ALL_OPEN":
+        return [
+          mechanicalSection(
+            "Workshop — Mechanical Red / Amber Axles",
+            [...overview.pullNow, ...overview.monitor],
+            "No axles are mechanically flagged."
+          ),
+          swapMismatchSection(overview.swapMismatches),
+          dispatchedSection(overview.dispatchedInterventions, today),
+          resolvedSection(
+            overview.resolvedInterventions.filter(
+              (row) => row.resolvedAt !== null && row.resolvedAt.slice(0, 10) >= periodStart
+            )
+          ),
+        ]
+    }
+  })()
 
-  y = sectionTitle(doc, lastTableBottom(doc, y) + 9, "Tyre Bay — Swap Mismatches")
-  autoTable(doc, {
-    ...tableDefaults,
-    startY: y + 2,
-    head: [["Asset & Axle", "Status", "Imbalance Created", "Triggering Swap", "Intervention", "Days Open"]],
-    columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 3: { cellWidth: 62 }, 4: { cellWidth: 28 }, 5: { cellWidth: 18, halign: "right" } },
-    body:
-      overview.swapMismatches.length === 0
-        ? emptyRow("No axles are imbalanced due to tyre swaps.", 6)
-        : overview.swapMismatches.map((row) => [
-            pdfText(`${row.fleetId} · ${row.axleLabel}`),
-            severityCell(row),
-            pdfText(row.issues.map((issue) => `• ${issue}`).join("\n")),
-            pdfText(
-              row.triggeringSwaps.length === 0
-                ? `Swap on ${formatIsoDay(row.latestDate)}`
-                : row.triggeringSwaps.map((swap) => swapTriggerText(swap, { ascii: true })).join("\n")
-            ),
-            interventionStatusLabelOf(row.interventionStatus),
-            String(row.daysOpen),
-          ]),
-    didParseCell: paintSeverityColumn(1),
-  })
-
-  const dispatched = overview.activeInterventions.filter(
-    (row) => row.status === "IN_WORKSHOP" || row.status === "IN_TYRE_BAY"
-  )
-  y = sectionTitle(doc, lastTableBottom(doc, y) + 9, "Active Workshop / Tyre Bay Interventions")
-  autoTable(doc, {
-    ...tableDefaults,
-    startY: y + 2,
-    head: [["Asset & Axle", "Severity", "Status", "Dispatched", "Days Open", "Issue"]],
-    columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 2: { cellWidth: 26 }, 3: { cellWidth: 26 }, 4: { cellWidth: 18, halign: "right" } },
-    body:
-      dispatched.length === 0
-        ? emptyRow("Nothing is currently in the workshop or tyre bay.", 6)
-        : dispatched.map((row) => [
-            pdfText(interventionLabel(row)),
-            row.severity,
-            interventionStatusLabelOf(row.status),
-            formatIsoDay(row.dispatchedAt),
-            daysSince(row.createdAt, today),
-            pdfText(row.issueSummary),
-          ]),
-  })
-
-  const resolved = overview.recentlyResolved.filter(
-    (row) => row.resolvedAt !== null && row.resolvedAt.slice(0, 10) >= periodStart
-  )
-  y = sectionTitle(doc, lastTableBottom(doc, y) + 9, "Resolved Fixes This Period")
-  autoTable(doc, {
-    ...tableDefaults,
-    startY: y + 2,
-    head: [["Asset & Axle", "Severity", "Resolved", "Baseline Reset", "Resolution Note"]],
-    columnStyles: { 0: { cellWidth: 34 }, 1: { cellWidth: 18 }, 2: { cellWidth: 26 }, 3: { cellWidth: 28 } },
-    body:
-      resolved.length === 0
-        ? emptyRow("No fixes were closed in the last 7 days.", 5)
-        : resolved.map((row) => [
-            pdfText(interventionLabel(row)),
-            row.severity,
-            formatIsoDay(row.resolvedAt),
-            formatIsoDay(row.baselineResetDate),
-            pdfText(row.resolutionNote ?? ""),
-          ]),
-  })
+  let y = kpiBottom
+  for (const draw of sections) {
+    y = draw(doc, y + 9, tableDefaults)
+  }
 
   drawFooters(doc, generatedAt)
   return {
-    fileName: tyreWeeklyReportFileName(generatedAt),
+    fileName: tyreWeeklyReportFileName(generatedAt, filter),
     title,
     buffer: doc.output("arraybuffer"),
     pageCount: doc.getNumberOfPages(),

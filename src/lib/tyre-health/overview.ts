@@ -105,9 +105,14 @@ export type TyreHealthOverview = {
   swapMismatches: TyreQueueRow[]
   dataChecks: TyreDataCheckRow[]
   vehicles: VehicleAnalysis[]
-  activeInterventions: TyreInterventionRow[]
-  recentlyResolved: TyreInterventionRow[]
+  /** In Workshop / In Tyre Bay interventions, newest `dispatchedAt` first. */
+  dispatchedInterventions: TyreInterventionRow[]
+  /** Resolved interventions in the loaded window, newest `resolvedAt` first. */
+  resolvedInterventions: TyreInterventionRow[]
 }
+
+export type TyreDiaryStatus = "DISPATCHED" | "COMPLETED"
+export type TyreDiaryDestination = "ALL" | TyreRoute
 
 export type BuildOverviewInput = {
   now: Date
@@ -122,6 +127,30 @@ function isoDay(value: Date): string {
 }
 
 const SEVERITY_ORDER: Record<TyreSeverity, number> = { RED: 0, AMBER: 1 }
+
+export function isDispatched(row: TyreInterventionRow): boolean {
+  return row.status === "IN_WORKSHOP" || row.status === "IN_TYRE_BAY"
+}
+
+/**
+ * Action Diary rows: what is currently dispatched, or what was resolved this
+ * month (the `generatedAt` month, matching the Resolved KPI), optionally
+ * narrowed to one destination. Newest first, as the overview stores them.
+ */
+export function diaryRows(
+  overview: Pick<TyreHealthOverview, "generatedAt" | "dispatchedInterventions" | "resolvedInterventions">,
+  status: TyreDiaryStatus,
+  destination: TyreDiaryDestination = "ALL"
+): TyreInterventionRow[] {
+  const monthPrefix = overview.generatedAt.slice(0, 7)
+  const rows =
+    status === "DISPATCHED"
+      ? overview.dispatchedInterventions
+      : overview.resolvedInterventions.filter(
+          (row) => row.resolvedAt !== null && row.resolvedAt.slice(0, 7) === monthPrefix
+        )
+  return destination === "ALL" ? rows : rows.filter((row) => row.routeTo === destination)
+}
 
 export function isMechanicalPull(row: TyreQueueRow): boolean {
   return row.severity === "RED" && !row.swapMismatch
@@ -208,10 +237,12 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
   dataChecks.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))
 
   const monthPrefix = today.slice(0, 7)
-  const activeInterventions = input.interventions.filter((row) =>
-    TYRE_ACTIVE_INTERVENTION_STATUSES.includes(row.status)
-  )
-  const resolved = input.interventions.filter((row) => row.status === "RESOLVED")
+  const dispatchedInterventions = input.interventions
+    .filter(isDispatched)
+    .sort((a, b) => (b.dispatchedAt ?? b.createdAt).localeCompare(a.dispatchedAt ?? a.createdAt))
+  const resolvedInterventions = input.interventions
+    .filter((row) => row.status === "RESOLVED" && row.resolvedAt !== null)
+    .sort((a, b) => (b.resolvedAt ?? "").localeCompare(a.resolvedAt ?? ""))
 
   return {
     generatedAt: input.now.toISOString(),
@@ -220,10 +251,8 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
       pullNow: pullNow.length,
       monitor: monitor.length,
       swapMismatches: swapMismatches.length,
-      inWorkshopOrBay: activeInterventions.filter(
-        (row) => row.status === "IN_WORKSHOP" || row.status === "IN_TYRE_BAY"
-      ).length,
-      resolvedThisMonth: resolved.filter(
+      inWorkshopOrBay: dispatchedInterventions.length,
+      resolvedThisMonth: resolvedInterventions.filter(
         (row) => row.resolvedAt !== null && row.resolvedAt.slice(0, 7) === monthPrefix
       ).length,
     },
@@ -233,10 +262,8 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
     swapMismatches,
     dataChecks,
     vehicles: input.vehicles,
-    activeInterventions,
-    recentlyResolved: resolved
-      .filter((row) => row.resolvedAt !== null)
-      .sort((a, b) => (b.resolvedAt ?? "").localeCompare(a.resolvedAt ?? "")),
+    dispatchedInterventions,
+    resolvedInterventions,
   }
 }
 

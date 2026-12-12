@@ -66,7 +66,8 @@ import { toWorkshopDay } from "@/lib/workshop-events"
 import { cn } from "@/lib/utils"
 
 const VIEWS = ["Axle Map", "30-Day History", "Action & Log"] as const
-type ViewIndex = 0 | 1 | 2
+export type TyreDrawerView = 0 | 1 | 2
+type ViewIndex = TyreDrawerView
 
 /** Movement (px) before a touch is locked to a horizontal or vertical gesture. */
 const DRAG_LOCK_PX = 8
@@ -141,11 +142,14 @@ export function TyreVehicleDrawer({
   vehicle,
   queueRows,
   initialAxle,
+  initialView = 0,
   onClose,
 }: {
   vehicle: VehicleAnalysis | null
   queueRows: TyreQueueRow[]
   initialAxle: TyreAxleKey | null
+  /** View to open on (2 = Action & Log). */
+  initialView?: TyreDrawerView
   onClose: () => void
 }) {
   return (
@@ -153,10 +157,11 @@ export function TyreVehicleDrawer({
       <DialogContent className="flex max-h-[90vh] w-[calc(100vw-1rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
         {vehicle ? (
           <VehicleCard
-            key={`${vehicle.fleetId}|${initialAxle ?? ""}`}
+            key={`${vehicle.fleetId}|${initialAxle ?? ""}|${initialView}`}
             vehicle={vehicle}
             queueRows={queueRows.filter((row) => row.fleetId === vehicle.fleetId)}
             initialAxle={initialAxle}
+            initialView={initialView}
           />
         ) : null}
       </DialogContent>
@@ -168,12 +173,14 @@ function VehicleCard({
   vehicle,
   queueRows,
   initialAxle,
+  initialView,
 }: {
   vehicle: VehicleAnalysis
   queueRows: TyreQueueRow[]
   initialAxle: TyreAxleKey | null
+  initialView: ViewIndex
 }) {
-  const [view, setView] = useState<ViewIndex>(0)
+  const [view, setView] = useState<ViewIndex>(initialView)
   const [axleKey, setAxleKey] = useState<TyreAxleKey | null>(() =>
     defaultAxle(vehicle, initialAxle)
   )
@@ -419,8 +426,22 @@ function AxlePills({
   )
 }
 
-const WORKSHOP_CHIPS = ["Wheel Alignment", "Bushes / Suspension", "Hub / Bearings", "Brake Drag"] as const
-const TYRE_BAY_CHIPS = ["Re-Paired Twins", "Tyre Rotated", "New Tyres Fitted"] as const
+// Non-ERP mechanical work and non-swap tyre-bay work, logged in one tap (the
+// note stays editable to append wheel positions, e.g. "P3 ↔ P8" or "P10").
+const WORKSHOP_CHIPS = [
+  "Wheel Alignment",
+  "Welding / Hanger Repair",
+  "Bushes / Suspension",
+  "Hub / Bearings",
+  "Brake Drag",
+  "Torqued / Tightened",
+] as const
+const TYRE_BAY_CHIPS = [
+  "Tyre Flipped (IN ↔ OUT)",
+  "Positional Rotation",
+  "Re-Paired Twins",
+  "New Tyres Fitted",
+] as const
 
 const routeName = (route: TyreRoute) => (route === "TYRE_BAY" ? "Tyre Bay" : "Workshop")
 

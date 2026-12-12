@@ -22,8 +22,13 @@ import {
 import { hasTyreHealthAccess } from "./access"
 import type { TyreAssetType, TyreAxleKey } from "./constants"
 import { buildDispatchMessage, formatIsoDay, swapTriggerText } from "./messages"
-import { buildTyreHealthOverview, type TyreInterventionRow } from "./overview"
-import { buildTyreCheckSlipPdf, buildTyreWeeklyReportPdf } from "./report-pdf"
+import { buildTyreHealthOverview, diaryRows, isDispatched, type TyreInterventionRow } from "./overview"
+import {
+  TYRE_PDF_FILTERS,
+  buildTyreCheckSlipPdf,
+  buildTyreWeeklyReportPdf,
+  type TyrePdfReportFilter,
+} from "./report-pdf"
 import {
   assetMatchesFleet,
   buildVehicleActivityLog,
@@ -1001,6 +1006,102 @@ describe("overview, messages and PDFs", () => {
     const slip = buildTyreCheckSlipPdf(truck, now)
     expect(slip.fileName).toBe("Tyre_Check_Slip_MTL01_2026-12-03.pdf")
     expect(slip.pageCount).toBeGreaterThanOrEqual(1)
+  })
+
+  it.each([
+    ["ALL_OPEN", ""],
+    ["PULL_NOW", "_PullNow"],
+    ["MONITOR", "_Monitor"],
+    ["SWAP_MISMATCHES", "_SwapMismatches"],
+    ["DISPATCHED", "_InWorkshopBay"],
+  ] as const satisfies readonly (readonly [TyrePdfReportFilter, string])[])(
+    "renders the weekly report filtered to %s",
+    (filter, suffix) => {
+      const weekly = buildTyreWeeklyReportPdf(overview, now, filter)
+      expect(weekly.fileName).toBe(`Tyre_Tread_Health_Weekly_2026-12-03${suffix}.pdf`)
+      expect(weekly.pageCount).toBeGreaterThanOrEqual(1)
+      expect(weekly.buffer.byteLength).toBeGreaterThan(1000)
+    }
+  )
+
+  it("covers every PDF filter and defaults to the full report", () => {
+    expect(TYRE_PDF_FILTERS).toHaveLength(5)
+    expect(buildTyreWeeklyReportPdf(overview, now).fileName).toBe(
+      buildTyreWeeklyReportPdf(overview, now, "ALL_OPEN").fileName
+    )
+  })
+
+  describe("action diary", () => {
+    const diary = buildTyreHealthOverview({
+      now,
+      vehicles: [truck],
+      interventions: [
+        intervention({ id: 10, status: "OPEN", dispatchedAt: null }),
+        intervention({ id: 11, axleKey: "DRIVE_2", dispatchedAt: "2026-11-20T08:00:00.000Z" }),
+        intervention({
+          id: 12,
+          axleKey: "STEER",
+          routeTo: "TYRE_BAY",
+          status: "IN_TYRE_BAY",
+          dispatchedAt: "2026-12-02T08:00:00.000Z",
+        }),
+        intervention({
+          id: 13,
+          axleKey: "DRIVE_1",
+          status: "RESOLVED",
+          resolvedAt: "2026-12-01T09:00:00.000Z",
+          resolutionNote: "Welding / Hanger Repair",
+          baselineResetDate: "2026-11-17",
+        }),
+        intervention({
+          id: 14,
+          axleKey: "STEER",
+          routeTo: "TYRE_BAY",
+          status: "RESOLVED",
+          resolvedAt: "2026-12-02T09:00:00.000Z",
+          resolutionNote: "Tyre Flipped (IN ↔ OUT) - P10",
+          baselineResetDate: "2026-11-17",
+        }),
+        // Last month: in the loaded window, not in "this month".
+        intervention({
+          id: 15,
+          status: "RESOLVED",
+          resolvedAt: "2026-11-15T09:00:00.000Z",
+          resolutionNote: "Auto-cleared: latest reading back within limits",
+        }),
+      ],
+      anomalies: [],
+      syncedThrough: { mmFile: null, movements: null },
+    })
+
+    it("lists dispatched jobs newest-first, without OPEN or RESOLVED rows", () => {
+      expect(diary.dispatchedInterventions.map((row) => row.id)).toEqual([12, 11])
+      expect(diary.kpis.inWorkshopOrBay).toBe(2)
+    })
+
+    it("lists resolved jobs newest-first and keeps statuses apart", () => {
+      expect(diary.resolvedInterventions.map((row) => row.id)).toEqual([14, 13, 15])
+      expect(diary.resolvedInterventions.every((row) => row.status === "RESOLVED")).toBe(true)
+      expect(diary.dispatchedInterventions.every(isDispatched)).toBe(true)
+    })
+
+    it("filters the diary by status and destination", () => {
+      expect(diaryRows(diary, "DISPATCHED").map((row) => row.id)).toEqual([12, 11])
+      expect(diaryRows(diary, "DISPATCHED", "WORKSHOP").map((row) => row.id)).toEqual([11])
+      expect(diaryRows(diary, "DISPATCHED", "TYRE_BAY").map((row) => row.id)).toEqual([12])
+      // Completed = this month only, matching the Resolved (Month) KPI.
+      expect(diaryRows(diary, "COMPLETED").map((row) => row.id)).toEqual([14, 13])
+      expect(diaryRows(diary, "COMPLETED").length).toBe(diary.kpis.resolvedThisMonth)
+      expect(diaryRows(diary, "COMPLETED", "TYRE_BAY").map((row) => row.resolutionNote)).toEqual([
+        "Tyre Flipped (IN ↔ OUT) - P10",
+      ])
+    })
+
+    it("renders the dispatched-only PDF from the diary list", () => {
+      const weekly = buildTyreWeeklyReportPdf(diary, now, "DISPATCHED")
+      expect(weekly.fileName).toBe("Tyre_Tread_Health_Weekly_2026-12-03_InWorkshopBay.pdf")
+      expect(weekly.buffer.byteLength).toBeGreaterThan(1000)
+    })
   })
 })
 

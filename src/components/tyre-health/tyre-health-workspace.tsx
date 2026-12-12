@@ -2,6 +2,7 @@
 
 import { saveAs } from "file-saver"
 import {
+  ChevronDownIcon,
   CircleCheckIcon,
   FileDownIcon,
   Loader2Icon,
@@ -13,14 +14,24 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { Fragment, useMemo, useState } from "react"
 
 import { dismissTyreAnomaly } from "@/actions/tyre-health"
 import { TyreUploadPanel } from "@/components/tyre-health/tyre-upload-panel"
-import { TyreVehicleDrawer } from "@/components/tyre-health/tyre-vehicle-drawer"
+import {
+  TyreVehicleDrawer,
+  type TyreDrawerView,
+} from "@/components/tyre-health/tyre-vehicle-drawer"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import {
   Table,
@@ -33,21 +44,36 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "@/components/ui/toast"
 import {
+  axleLabelOf,
   interventionStatusLabelOf,
   normalizeTyreFleetId,
   routeLabelOf,
   type TyreAxleKey,
   type TyreRoute,
 } from "@/lib/tyre-health/constants"
-import { formatShortDay, severityLabel, swapTriggerText } from "@/lib/tyre-health/messages"
-import type {
-  TyreDataCheckRow,
-  TyreHealthOverview,
-  TyreQueueRow,
+import {
+  axleConfigLabel,
+  formatShortDay,
+  severityLabel,
+  swapTriggerText,
+} from "@/lib/tyre-health/messages"
+import {
+  diaryRows,
+  isMechanicalMonitor,
+  isMechanicalPull,
+  type TyreDataCheckRow,
+  type TyreDiaryDestination,
+  type TyreDiaryStatus,
+  type TyreHealthOverview,
+  type TyreInterventionRow,
+  type TyreQueueRow,
 } from "@/lib/tyre-health/overview"
+import type { TyrePdfReportFilter } from "@/lib/tyre-health/report-pdf"
+import { daysBetweenIso, type VehicleAnalysis } from "@/lib/tyre-health/rules"
 import { cn } from "@/lib/utils"
+import { toWorkshopDay } from "@/lib/workshop-events"
 
-type TabValue = "red" | "amber" | "data" | "swapMismatches"
+type TabValue = "red" | "amber" | "data" | "swapMismatches" | "diary"
 type Tone = "red" | "amber" | "blue" | "green" | "slate"
 
 const DOT: Record<Tone, string> = {
@@ -77,34 +103,60 @@ function Dot({ tone }: { tone: Tone }) {
   return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[tone])} />
 }
 
+const ACTIVE_RING: Record<Tone, string> = {
+  red: "ring-2 ring-red-500/70",
+  amber: "ring-2 ring-amber-500/70",
+  blue: "ring-2 ring-blue-500/70",
+  green: "ring-2 ring-emerald-500/70",
+  slate: "ring-2 ring-zinc-400/70",
+}
+
+/** KPI tile that doubles as a view switch (ringed while its view is shown). */
 function KpiCard({
   label,
   value,
   detail,
   tone,
   icon: Icon,
+  active,
+  onSelect,
 }: {
   label: string
   value: number
   detail: string
   tone: Tone
   icon: LucideIcon
+  active: boolean
+  onSelect: () => void
 }) {
   return (
-    <Card size="sm" className="min-w-0">
-      <CardHeader className="min-w-0">
-        <CardDescription className="flex min-w-0 items-center gap-1.5">
-          <Icon className={cn("size-4 shrink-0", TONE_TEXT[tone])} />
-          <span className="truncate">{label}</span>
-        </CardDescription>
-        <CardTitle className={cn("text-3xl tabular-nums", value > 0 && TONE_TEXT[tone])}>
-          {value}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="min-w-0">
-        <span className="block truncate text-xs text-muted-foreground">{detail}</span>
-      </CardContent>
-    </Card>
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={active}
+      className="group min-w-0 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Card
+        size="sm"
+        className={cn(
+          "h-full min-w-0 transition-shadow group-hover:shadow-md group-active:scale-[0.99]",
+          active && ACTIVE_RING[tone]
+        )}
+      >
+        <CardHeader className="min-w-0">
+          <CardDescription className="flex min-w-0 items-center gap-1.5">
+            <Icon className={cn("size-4 shrink-0", TONE_TEXT[tone])} />
+            <span className="truncate">{label}</span>
+          </CardDescription>
+          <CardTitle className={cn("text-3xl tabular-nums", value > 0 && TONE_TEXT[tone])}>
+            {value}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="min-w-0">
+          <span className="block truncate text-xs text-muted-foreground">{detail}</span>
+        </CardContent>
+      </Card>
+    </button>
   )
 }
 
@@ -487,6 +539,440 @@ function DataChecks({
 }
 
 // ---------------------------------------------------------------------------
+// Action Diary: what is in the Workshop / Tyre Bay now, and what was done
+// ---------------------------------------------------------------------------
+
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string
+  value: T
+  options: readonly { value: T; label: string }[]
+  onChange: (value: T) => void
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex rounded-md bg-muted p-0.5">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={cn(
+            "rounded px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors",
+            value === option.value && "bg-background text-foreground shadow-sm"
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const DIARY_STATUS_OPTIONS: readonly { value: TyreDiaryStatus; label: string }[] = [
+  { value: "DISPATCHED", label: "Dispatched" },
+  { value: "COMPLETED", label: "Completed" },
+]
+
+const DIARY_DESTINATION_OPTIONS: readonly { value: TyreDiaryDestination; label: string }[] = [
+  { value: "ALL", label: "All" },
+  { value: "WORKSHOP", label: "Workshop" },
+  { value: "TYRE_BAY", label: "Tyre Bay" },
+]
+
+function destinationName(row: TyreInterventionRow): string {
+  return row.routeTo === "TYRE_BAY" ? "Tyre Bay" : "Workshop"
+}
+
+function DestinationBadge({ row }: { row: TyreInterventionRow }) {
+  return (
+    <Badge
+      variant="outline"
+      className={cn(
+        row.routeTo === "TYRE_BAY"
+          ? "border-blue-500/60 text-blue-700 dark:text-blue-400"
+          : "border-indigo-500/60 text-indigo-700 dark:text-indigo-400"
+      )}
+    >
+      {destinationName(row)}
+    </Badge>
+  )
+}
+
+/** "12 Dec · 3d in bay" from the dispatch time (falls back to creation). */
+function sentText(row: TyreInterventionRow, today: string): { day: string; days: string } {
+  const day = toWorkshopDay(new Date(row.dispatchedAt ?? row.createdAt))
+  const days = Math.max(0, daysBetweenIso(day, today))
+  return { day: formatShortDay(day), days: days === 0 ? "Sent today" : `${days}d in bay` }
+}
+
+function completedDay(row: TyreInterventionRow): string {
+  return row.resolvedAt ? formatShortDay(toWorkshopDay(new Date(row.resolvedAt))) : "—"
+}
+
+function baselineText(row: TyreInterventionRow): string {
+  return row.baselineResetDate ? formatShortDay(row.baselineResetDate) : "Auto-cleared"
+}
+
+function AssetAxle({ row }: { row: TyreInterventionRow }) {
+  return (
+    <>
+      <span className="font-mono font-semibold">{row.fleetId}</span>
+      <span className="block text-xs text-muted-foreground">
+        {axleLabelOf(row.axleKey)} ·{" "}
+        {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
+      </span>
+    </>
+  )
+}
+
+function ActionDiary({
+  overview,
+  status,
+  onStatusChange,
+  destination,
+  onDestinationChange,
+  today,
+  onOpen,
+}: {
+  overview: TyreHealthOverview
+  status: TyreDiaryStatus
+  onStatusChange: (status: TyreDiaryStatus) => void
+  destination: TyreDiaryDestination
+  onDestinationChange: (destination: TyreDiaryDestination) => void
+  today: string
+  onOpen: (row: TyreInterventionRow) => void
+}) {
+  const rows = diaryRows(overview, status, destination)
+  const dispatched = status === "DISPATCHED"
+
+  return (
+    <div className="flex min-w-0 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b p-2.5">
+        <Segmented label="Diary status" value={status} options={DIARY_STATUS_OPTIONS} onChange={onStatusChange} />
+        <Segmented
+          label="Destination"
+          value={destination}
+          options={DIARY_DESTINATION_OPTIONS}
+          onChange={onDestinationChange}
+        />
+        <span className="ml-auto text-xs text-muted-foreground">
+          {dispatched ? "Currently in the Workshop / Tyre Bay" : "Resolved this month"}
+        </span>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          {dispatched
+            ? "Nothing is currently in the workshop or tyre bay."
+            : "Nothing has been resolved this month yet."}
+        </p>
+      ) : (
+        <>
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Asset &amp; Axle</TableHead>
+                  <TableHead>Destination</TableHead>
+                  {dispatched ? (
+                    <>
+                      <TableHead>Issue</TableHead>
+                      <TableHead className="text-right">Sent</TableHead>
+                    </>
+                  ) : (
+                    <>
+                      <TableHead>Action Taken</TableHead>
+                      <TableHead>Baseline Reset</TableHead>
+                      <TableHead className="text-right">Completed</TableHead>
+                    </>
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => {
+                  const sent = sentText(row, today)
+                  return (
+                    <TableRow key={row.id} className="cursor-pointer" onClick={() => onOpen(row)}>
+                      <TableCell className="align-top whitespace-nowrap">
+                        <AssetAxle row={row} />
+                      </TableCell>
+                      <TableCell className="align-top">
+                        <DestinationBadge row={row} />
+                      </TableCell>
+                      {dispatched ? (
+                        <>
+                          <TableCell className="max-w-md align-top text-sm whitespace-normal">
+                            {row.issueSummary}
+                          </TableCell>
+                          <TableCell className="text-right align-top whitespace-nowrap">
+                            <span className="text-sm">{sent.day}</span>
+                            <span className="block text-xs text-muted-foreground tabular-nums">{sent.days}</span>
+                          </TableCell>
+                        </>
+                      ) : (
+                        <>
+                          <TableCell className="max-w-md align-top text-sm whitespace-normal">
+                            {row.resolutionNote || "—"}
+                          </TableCell>
+                          <TableCell
+                            className={cn(
+                              "align-top text-sm whitespace-nowrap",
+                              !row.baselineResetDate && "text-muted-foreground"
+                            )}
+                          >
+                            {baselineText(row)}
+                          </TableCell>
+                          <TableCell className="text-right align-top text-sm whitespace-nowrap">
+                            {completedDay(row)}
+                          </TableCell>
+                        </>
+                      )}
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+
+          <ul className="flex flex-col divide-y md:hidden">
+            {rows.map((row) => {
+              const sent = sentText(row, today)
+              return (
+                <li key={row.id}>
+                  <button
+                    type="button"
+                    onClick={() => onOpen(row)}
+                    className="flex w-full min-w-0 flex-col gap-2 p-3 text-left transition-colors hover:bg-muted/50"
+                  >
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <AssetAxle row={row} />
+                      </div>
+                      <DestinationBadge row={row} />
+                    </div>
+                    <p className="text-sm break-words">
+                      {dispatched ? row.issueSummary : row.resolutionNote || "—"}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      {dispatched ? (
+                        <span>
+                          Sent <span className="font-medium text-foreground">{sent.day}</span> · {sent.days}
+                        </span>
+                      ) : (
+                        <>
+                          <span>
+                            Baseline: <span className="font-medium text-foreground">{baselineText(row)}</span>
+                          </span>
+                          <span>
+                            Completed: <span className="font-medium text-foreground">{completedDay(row)}</span>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Global Fleet ID search (every unit, whatever its status)
+// ---------------------------------------------------------------------------
+
+type SearchStatus = "PULL_NOW" | "SWAP_MISMATCH" | "MONITOR" | "HEALTHY"
+
+const SEARCH_STATUS: Record<SearchStatus, { label: string; tone: Tone; badge: string }> = {
+  PULL_NOW: { label: "Pull Now", tone: "red", badge: "border-red-500/60 text-red-700 dark:text-red-400" },
+  SWAP_MISMATCH: {
+    label: "Swap Mismatch",
+    tone: "blue",
+    badge: "border-blue-500/60 text-blue-700 dark:text-blue-400",
+  },
+  MONITOR: { label: "Monitor", tone: "amber", badge: "border-amber-500/60 text-amber-700 dark:text-amber-400" },
+  HEALTHY: {
+    label: "Healthy",
+    tone: "green",
+    badge: "border-emerald-500/60 text-emerald-700 dark:text-emerald-400",
+  },
+}
+
+const SEARCH_LIMIT = 50
+
+type SearchResult = {
+  vehicle: VehicleAnalysis
+  status: SearchStatus
+  issues: TyreQueueRow[]
+  dataChecks: number
+}
+
+function searchStatusOf(rows: TyreQueueRow[]): SearchStatus {
+  if (rows.some(isMechanicalPull)) return "PULL_NOW"
+  if (rows.some((row) => row.swapMismatch)) return "SWAP_MISMATCH"
+  if (rows.some(isMechanicalMonitor)) return "MONITOR"
+  return "HEALTHY"
+}
+
+function SearchStatusBadge({ status }: { status: SearchStatus }) {
+  const meta = SEARCH_STATUS[status]
+  return (
+    <Badge variant="outline" className={cn("gap-1.5", meta.badge)}>
+      <Dot tone={meta.tone} />
+      {meta.label}
+    </Badge>
+  )
+}
+
+function vehicleTypeText(vehicle: VehicleAnalysis): string {
+  return `${vehicle.assetType === "TRUCK" ? "Truck" : "Trailer"} · ${axleConfigLabel(vehicle.axleConfig)}`
+}
+
+function ResultSummary({ result }: { result: SearchResult }) {
+  if (result.issues.length === 0) {
+    return (
+      <span className="text-sm text-muted-foreground">
+        Latest check {formatShortDay(result.vehicle.latestDate)}
+      </span>
+    )
+  }
+  const [first] = result.issues
+  return (
+    <span className="text-sm break-words">
+      <span className="text-muted-foreground">{first.axleLabel}:</span> {first.issueSummary}
+      {result.issues.length > 1 ? (
+        <span className="text-xs text-muted-foreground"> · +{result.issues.length - 1} more axle(s)</span>
+      ) : null}
+    </span>
+  )
+}
+
+function DataCheckCount({ count }: { count: number }) {
+  if (count === 0) return null
+  return (
+    <Badge variant="secondary" className="tabular-nums">
+      {count} data check{count === 1 ? "" : "s"}
+    </Badge>
+  )
+}
+
+function SearchResults({
+  term,
+  results,
+  total,
+  onClear,
+  onOpen,
+}: {
+  term: string
+  results: SearchResult[]
+  total: number
+  onClear: () => void
+  onOpen: (fleetId: string) => void
+}) {
+  return (
+    <section aria-label="Search results" className="min-w-0 overflow-hidden rounded-xl border">
+      <div className="flex items-center justify-between gap-2 border-b p-2.5">
+        <span className="text-sm">
+          <span className="font-semibold">Search Results</span>{" "}
+          <span className="text-muted-foreground">
+            for “{term}” · {total} unit{total === 1 ? "" : "s"}
+            {total > results.length ? ` (showing first ${results.length})` : ""}
+          </span>
+        </span>
+        <Button size="sm" variant="ghost" onClick={onClear}>
+          <XIcon />
+          Clear
+        </Button>
+      </div>
+
+      {results.length === 0 ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">No fleet matches “{term}”.</p>
+      ) : (
+        <>
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Fleet ID</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Active Issues / Latest Check</TableHead>
+                  <TableHead className="text-right">Data Checks</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {results.map((result) => (
+                  <TableRow
+                    key={result.vehicle.fleetId}
+                    className="cursor-pointer"
+                    onClick={() => onOpen(result.vehicle.fleetId)}
+                  >
+                    <TableCell className="align-top font-mono font-semibold whitespace-nowrap">
+                      {result.vehicle.fleetId}
+                    </TableCell>
+                    <TableCell className="align-top text-sm whitespace-nowrap">
+                      {vehicleTypeText(result.vehicle)}
+                    </TableCell>
+                    <TableCell className="align-top">
+                      <SearchStatusBadge status={result.status} />
+                    </TableCell>
+                    <TableCell className="max-w-md align-top whitespace-normal">
+                      <ResultSummary result={result} />
+                    </TableCell>
+                    <TableCell className="text-right align-top">
+                      {result.dataChecks > 0 ? (
+                        <DataCheckCount count={result.dataChecks} />
+                      ) : (
+                        <span className="text-sm text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+
+          <ul className="flex flex-col divide-y md:hidden">
+            {results.map((result) => (
+              <li key={result.vehicle.fleetId}>
+                <button
+                  type="button"
+                  onClick={() => onOpen(result.vehicle.fleetId)}
+                  className="flex w-full min-w-0 flex-col gap-1.5 p-3 text-left transition-colors hover:bg-muted/50"
+                >
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="block font-mono font-bold">{result.vehicle.fleetId}</span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {vehicleTypeText(result.vehicle)}
+                      </span>
+                    </div>
+                    <SearchStatusBadge status={result.status} />
+                  </div>
+                  <ResultSummary result={result} />
+                  <div>
+                    <DataCheckCount count={result.dataChecks} />
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Workspace
 // ---------------------------------------------------------------------------
 
@@ -500,37 +986,74 @@ function TabLabel({ tone, label, count }: { tone: Tone; label: string; count: nu
   )
 }
 
+type Selection = { fleetId: string; axle: TyreAxleKey | null; view: TyreDrawerView }
+
 export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview }) {
   const [tab, setTab] = useState<TabValue>("red")
+  const [diaryStatus, setDiaryStatus] = useState<TyreDiaryStatus>("DISPATCHED")
+  const [diaryDestination, setDiaryDestination] = useState<TyreDiaryDestination>("ALL")
   const [search, setSearch] = useState("")
-  const [selected, setSelected] = useState<{ fleetId: string; axle: TyreAxleKey | null } | null>(
-    null
-  )
+  const [selected, setSelected] = useState<Selection | null>(null)
   const [exporting, setExporting] = useState(false)
 
   const term = normalizeTyreFleetId(search)
-  const matches = (fleetId: string) => term === "" || fleetId.includes(term)
+  // Derived from the snapshot time so rendering stays pure / hydration-safe.
+  const today = toWorkshopDay(new Date(overview.generatedAt))
 
-  const vehicleMatches =
+  const queueByFleet = useMemo(() => {
+    const map = new Map<string, TyreQueueRow[]>()
+    for (const row of overview.queue) map.set(row.fleetId, [...(map.get(row.fleetId) ?? []), row])
+    return map
+  }, [overview.queue])
+  const dataChecksByFleet = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const row of overview.dataChecks) map.set(row.fleetId, (map.get(row.fleetId) ?? 0) + 1)
+    return map
+  }, [overview.dataChecks])
+
+  const searchMatches =
     term === ""
       ? []
       : overview.vehicles
           .filter((vehicle) => vehicle.fleetId.includes(term))
-          .sort((a, b) => a.fleetId.localeCompare(b.fleetId, "en", { numeric: true }))
-          .slice(0, 24)
+          .sort(
+            (a, b) =>
+              // Exact match first, then natural fleet-id order.
+              Number(b.fleetId === term) - Number(a.fleetId === term) ||
+              a.fleetId.localeCompare(b.fleetId, "en", { numeric: true })
+          )
+  const searchResults: SearchResult[] = searchMatches.slice(0, SEARCH_LIMIT).map((vehicle) => {
+    const issues = queueByFleet.get(vehicle.fleetId) ?? []
+    return {
+      vehicle,
+      status: searchStatusOf(issues),
+      issues,
+      dataChecks: dataChecksByFleet.get(vehicle.fleetId) ?? 0,
+    }
+  })
+
   const selectedVehicle =
     selected === null
       ? null
       : (overview.vehicles.find((vehicle) => vehicle.fleetId === selected.fleetId) ?? null)
 
-  const open = (fleetId: string, axle: TyreAxleKey | null = null) =>
-    setSelected({ fleetId, axle })
+  const open = (fleetId: string, axle: TyreAxleKey | null = null, view: TyreDrawerView = 0) =>
+    setSelected({ fleetId, axle, view })
 
-  const exportWeekly = async () => {
+  const showTab = (next: TabValue, status?: TyreDiaryStatus) => {
+    setSearch("")
+    setTab(next)
+    if (status) setDiaryStatus(status)
+  }
+  const searching = term !== ""
+  const kpiActive = (next: TabValue, status?: TyreDiaryStatus) =>
+    !searching && tab === next && (status === undefined || diaryStatus === status)
+
+  const exportWeekly = async (filter: TyrePdfReportFilter) => {
     setExporting(true)
     try {
       const { buildTyreWeeklyReportPdf } = await import("@/lib/tyre-health/report-pdf")
-      const result = buildTyreWeeklyReportPdf(overview)
+      const result = buildTyreWeeklyReportPdf(overview, new Date(), filter)
       saveAs(new Blob([result.buffer], { type: "application/pdf" }), result.fileName)
       toast.add({ title: "Weekly report downloaded", description: result.fileName, type: "success" })
     } catch {
@@ -540,25 +1063,45 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
     }
   }
 
-  // Mechanical findings (Workshop) and swap mismatches (Tyre Bay) never mix.
-  const redRows = overview.pullNow.filter((row) => matches(row.fleetId))
-  const amberRows = overview.monitor.filter((row) => matches(row.fleetId))
-  const dataRows = overview.dataChecks.filter((row) => matches(row.fleetId))
-  const swapRows = overview.swapMismatches.filter((row) => matches(row.fleetId))
+  const pdfOptions: { value: TyrePdfReportFilter; label: string; count: number }[] = [
+    { value: "ALL_OPEN", label: "All Open Items", count: overview.queue.length },
+    { value: "PULL_NOW", label: "Pull Now Only", count: overview.kpis.pullNow },
+    { value: "MONITOR", label: "Monitor Only", count: overview.kpis.monitor },
+    { value: "SWAP_MISMATCHES", label: "Swap Mismatches Only", count: overview.kpis.swapMismatches },
+    { value: "DISPATCHED", label: "In Workshop / Bay", count: overview.kpis.inWorkshopOrBay },
+  ]
 
   return (
     <div className="flex max-w-full min-w-0 flex-col gap-6 overflow-x-hidden">
       <TyreUploadPanel syncedThrough={overview.syncedThrough} />
 
       <section aria-label="Tyre KPIs" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Pull Now" value={overview.kpis.pullNow} detail="Mechanical Red axles" tone="red" icon={OctagonAlertIcon} />
-        <KpiCard label="Monitor" value={overview.kpis.monitor} detail="Mechanical Amber axles" tone="amber" icon={TriangleAlertIcon} />
+        <KpiCard
+          label="Pull Now"
+          value={overview.kpis.pullNow}
+          detail="Mechanical Red axles"
+          tone="red"
+          icon={OctagonAlertIcon}
+          active={kpiActive("red")}
+          onSelect={() => showTab("red")}
+        />
+        <KpiCard
+          label="Monitor"
+          value={overview.kpis.monitor}
+          detail="Mechanical Amber axles"
+          tone="amber"
+          icon={TriangleAlertIcon}
+          active={kpiActive("amber")}
+          onSelect={() => showTab("amber")}
+        />
         <KpiCard
           label="In Workshop / Bay"
           value={overview.kpis.inWorkshopOrBay}
           detail="Dispatched, not done"
           tone="blue"
           icon={WrenchIcon}
+          active={kpiActive("diary", "DISPATCHED")}
+          onSelect={() => showTab("diary", "DISPATCHED")}
         />
         <KpiCard
           label="Resolved (Month)"
@@ -566,6 +1109,8 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
           detail="Done or auto-cleared"
           tone="green"
           icon={CircleCheckIcon}
+          active={kpiActive("diary", "COMPLETED")}
+          onSelect={() => showTab("diary", "COMPLETED")}
         />
       </section>
 
@@ -576,88 +1121,116 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
             <Input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setSearch("")
+              }}
               placeholder="Search Fleet ID..."
-              className="pl-8"
+              className="pr-8 pl-8"
               aria-label="Search Fleet ID"
             />
+            {search !== "" ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearch("")}
+                className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <XIcon className="size-4" />
+              </button>
+            ) : null}
           </div>
-          <Button variant="outline" size="sm" disabled={exporting} onClick={() => void exportWeekly()}>
-            {exporting ? <Loader2Icon className="animate-spin" /> : <FileDownIcon />}
-            Weekly A4 Report (PDF)
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={exporting} />}>
+              {exporting ? <Loader2Icon className="animate-spin" /> : <FileDownIcon />}
+              Weekly A4 Report (PDF)
+              <ChevronDownIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-auto min-w-60">
+              {pdfOptions.map((option, index) => (
+                <Fragment key={option.value}>
+                  {index === 1 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuItem onClick={() => void exportWeekly(option.value)}>
+                    {option.label}
+                    <span className="ml-auto pl-4 text-xs text-muted-foreground tabular-nums">
+                      ({option.count})
+                    </span>
+                  </DropdownMenuItem>
+                </Fragment>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
-        {term !== "" ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-            <span className="text-muted-foreground">Inspect any unit:</span>
-            {vehicleMatches.length === 0 ? (
-              <span className="text-muted-foreground">No fleet matches “{term}”.</span>
-            ) : (
-              vehicleMatches.map((vehicle) => {
-                const tone: Tone = vehicle.axles.some((axle) => axle.status === "RED")
-                  ? "red"
-                  : vehicle.axles.some((axle) => axle.status === "AMBER")
-                    ? "amber"
-                    : "green"
-                return (
-                  <Button
-                    key={vehicle.fleetId}
-                    size="sm"
-                    variant="outline"
-                    className="gap-1.5 font-mono"
-                    onClick={() => open(vehicle.fleetId)}
-                  >
-                    <Dot tone={tone} />
-                    {vehicle.fleetId}
-                  </Button>
-                )
-              })
-            )}
-          </div>
-        ) : null}
-
-        <Tabs value={tab} onValueChange={(value: TabValue) => setTab(value)} className="min-w-0 gap-3">
-          <TabsList className="grid h-auto! w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
-            <TabsTrigger value="red" className="min-w-0 px-2 py-1.5">
-              <TabLabel tone="red" label="Pull Now" count={redRows.length} />
-            </TabsTrigger>
-            <TabsTrigger value="amber" className="min-w-0 px-2 py-1.5">
-              <TabLabel tone="amber" label="Monitor" count={amberRows.length} />
-            </TabsTrigger>
-            <TabsTrigger value="data" className="min-w-0 px-2 py-1.5">
-              <TabLabel tone="slate" label="Data Checks" count={dataRows.length} />
-            </TabsTrigger>
-            <TabsTrigger value="swapMismatches" className="min-w-0 px-2 py-1.5">
-              <TabLabel tone="blue" label="Swap Mismatches" count={swapRows.length} />
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="red" className="min-w-0 overflow-hidden rounded-xl border">
-            <ActionQueue
-              rows={redRows}
-              emptyText="Nothing to pull. No axle is mechanically Red."
-              onOpen={(row) => open(row.fleetId, row.axleKey)}
-            />
-          </TabsContent>
-          <TabsContent value="amber" className="min-w-0 overflow-hidden rounded-xl border">
-            <ActionQueue
-              rows={amberRows}
-              emptyText="No axle needs monitoring."
-              onOpen={(row) => open(row.fleetId, row.axleKey)}
-            />
-          </TabsContent>
-          <TabsContent value="data" className="min-w-0 overflow-hidden rounded-xl border">
-            <DataChecks rows={dataRows} onOpen={(fleetId) => open(fleetId)} />
-          </TabsContent>
-          <TabsContent value="swapMismatches" className="min-w-0 overflow-hidden rounded-xl border">
-            <SwapMismatches rows={swapRows} onOpen={(row) => open(row.fleetId, row.axleKey)} />
-          </TabsContent>
-        </Tabs>
+        {searching ? (
+          <SearchResults
+            term={term}
+            results={searchResults}
+            total={searchMatches.length}
+            onClear={() => setSearch("")}
+            onOpen={(fleetId) => open(fleetId)}
+          />
+        ) : (
+          <Tabs value={tab} onValueChange={(value: TabValue) => setTab(value)} className="min-w-0 gap-3">
+            <TabsList className="grid h-auto! w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
+              <TabsTrigger value="red" className="min-w-0 px-2 py-1.5">
+                <TabLabel tone="red" label="Pull Now" count={overview.pullNow.length} />
+              </TabsTrigger>
+              <TabsTrigger value="amber" className="min-w-0 px-2 py-1.5">
+                <TabLabel tone="amber" label="Monitor" count={overview.monitor.length} />
+              </TabsTrigger>
+              <TabsTrigger value="data" className="min-w-0 px-2 py-1.5">
+                <TabLabel tone="slate" label="Data Checks" count={overview.dataChecks.length} />
+              </TabsTrigger>
+              <TabsTrigger value="swapMismatches" className="min-w-0 px-2 py-1.5">
+                <TabLabel tone="blue" label="Swap Mismatches" count={overview.swapMismatches.length} />
+              </TabsTrigger>
+              <TabsTrigger value="diary" className="col-span-2 min-w-0 px-2 py-1.5 sm:col-span-1">
+                <TabLabel tone="green" label="Action Diary" count={overview.dispatchedInterventions.length} />
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="red" className="min-w-0 overflow-hidden rounded-xl border">
+              <ActionQueue
+                rows={overview.pullNow}
+                emptyText="Nothing to pull. No axle is mechanically Red."
+                onOpen={(row) => open(row.fleetId, row.axleKey)}
+              />
+            </TabsContent>
+            <TabsContent value="amber" className="min-w-0 overflow-hidden rounded-xl border">
+              <ActionQueue
+                rows={overview.monitor}
+                emptyText="No axle needs monitoring."
+                onOpen={(row) => open(row.fleetId, row.axleKey)}
+              />
+            </TabsContent>
+            <TabsContent value="data" className="min-w-0 overflow-hidden rounded-xl border">
+              <DataChecks rows={overview.dataChecks} onOpen={(fleetId) => open(fleetId)} />
+            </TabsContent>
+            <TabsContent value="swapMismatches" className="min-w-0 overflow-hidden rounded-xl border">
+              <SwapMismatches
+                rows={overview.swapMismatches}
+                onOpen={(row) => open(row.fleetId, row.axleKey)}
+              />
+            </TabsContent>
+            <TabsContent value="diary" className="min-w-0 overflow-hidden rounded-xl border">
+              <ActionDiary
+                overview={overview}
+                status={diaryStatus}
+                onStatusChange={setDiaryStatus}
+                destination={diaryDestination}
+                onDestinationChange={setDiaryDestination}
+                today={today}
+                onOpen={(row) => open(row.fleetId, row.axleKey, 2)}
+              />
+            </TabsContent>
+          </Tabs>
+        )}
       </section>
 
       <TyreVehicleDrawer
         vehicle={selectedVehicle}
         queueRows={overview.queue}
         initialAxle={selected?.axle ?? null}
+        initialView={selected?.view ?? 0}
         onClose={() => setSelected(null)}
       />
     </div>
