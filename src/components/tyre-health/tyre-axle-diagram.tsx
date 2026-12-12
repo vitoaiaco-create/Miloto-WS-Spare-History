@@ -59,16 +59,28 @@ export function AxleStatusBadge({ status }: { status: AxleStatus }) {
   )
 }
 
+const BASELINE_ACK_TITLE =
+  "Attended · baseline edge wear monitored (will alert only if gap widens)"
+
 function Wheel({ vehicle, position }: { vehicle: VehicleAnalysis; position: number }) {
   const wheel = vehicle.wheels.find((entry) => entry.position === position)
   return (
     <div
       className={cn(
-        "flex max-w-[4.5rem] min-w-0 flex-1 flex-col items-center rounded-md border-2 px-1 py-1.5 text-center",
+        "relative flex max-w-[4.5rem] min-w-0 flex-1 flex-col items-center rounded-md border-2 px-1 py-1.5 text-center",
         wheel ? WHEEL_TONE[wheel.status] : "border-dashed border-border text-muted-foreground"
       )}
       title={wheel ? `P${position} measured ${formatIsoDay(wheel.date)}` : `P${position}: no reading`}
     >
+      {wheel?.baselineAcknowledged ? (
+        <span
+          title={BASELINE_ACK_TITLE}
+          aria-label={BASELINE_ACK_TITLE}
+          className="absolute top-0.5 right-0.5 flex size-3.5 items-center justify-center rounded-full border border-emerald-500/60 bg-background text-[8px] leading-none font-bold text-emerald-600 shadow-sm dark:text-emerald-400"
+        >
+          ✓
+        </span>
+      ) : null}
       <span className="text-[10px] leading-none font-semibold opacity-70">P{position}</span>
       <span className="mt-0.5 truncate font-mono text-[11px] font-semibold tabular-nums sm:text-xs">
         {wheel ? `${wheel.mmIn}|${wheel.mmOut}` : "—"}

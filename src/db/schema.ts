@@ -1100,6 +1100,10 @@ export const tyreTreadInterventionsTable = pgTable(
     resolvedAt: timestamp("resolved_at"),
     resolutionNote: text("resolution_note"),
     baselineResetDate: date("baseline_reset_date"),
+    /** Display name of the user who dispatched it (cleared on Undo Dispatch). */
+    dispatchedBy: text("dispatched_by"),
+    /** Display name of the user who marked it done (null when auto-cleared). */
+    resolvedBy: text("resolved_by"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

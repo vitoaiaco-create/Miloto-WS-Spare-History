@@ -1,5 +1,6 @@
 "use server"
 
+import { currentUser } from "@clerk/nextjs/server"
 import { eq, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { revalidatePath } from "next/cache"
@@ -275,6 +276,22 @@ export type TyreInterventionResult = {
   baselineResetDate: string | null
 }
 
+/**
+ * Clean display name for the audit stamp: full name, else primary email,
+ * else the Clerk user id. Never throws: a lookup failure falls back to the id.
+ */
+async function actorName(userId: string): Promise<string> {
+  try {
+    const user = await currentUser()
+    if (!user) return userId
+    const name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim()
+    return name || user.emailAddresses[0]?.emailAddress || userId
+  } catch (error) {
+    console.warn("[tyre-health] could not resolve the acting user's name:", error)
+    return userId
+  }
+}
+
 async function findingFor(fleetId: string, axleKey: TyreAxleKey) {
   const vehicle = await analyzeOneVehicle(fleetId)
   if (!vehicle) throw new Error(`No mm readings found for ${fleetId}`)
@@ -286,8 +303,9 @@ export async function dispatchTyreIntervention(
   input: z.input<typeof dispatchSchema>
 ): Promise<TyreActionResult<TyreInterventionResult>> {
   try {
-    await requireTyreHealthAccess()
+    const userId = await requireTyreHealthAccess()
     const data = dispatchSchema.parse(input)
+    const dispatchedBy = await actorName(userId)
     const status: TyreInterventionStatus =
       data.routeTo === "TYRE_BAY" ? "IN_TYRE_BAY" : "IN_WORKSHOP"
     const now = new Date()
@@ -297,7 +315,7 @@ export async function dispatchTyreIntervention(
     if (existing) {
       await db
         .update(tyreTreadInterventionsTable)
-        .set({ status, routeTo: data.routeTo, dispatchedAt: now, updatedAt: now })
+        .set({ status, routeTo: data.routeTo, dispatchedAt: now, dispatchedBy, updatedAt: now })
         .where(eq(tyreTreadInterventionsTable.id, existing.id))
       id = existing.id
     } else {
@@ -313,6 +331,7 @@ export async function dispatchTyreIntervention(
           status,
           issueSummary: finding?.summary ?? "Manual check requested",
           dispatchedAt: now,
+          dispatchedBy,
         })
         .returning({ id: tyreTreadInterventionsTable.id })
       id = row.id
@@ -352,7 +371,7 @@ export async function cancelTyreDispatch(
     const now = new Date()
     await db
       .update(tyreTreadInterventionsTable)
-      .set({ status: "OPEN", routeTo, dispatchedAt: null, updatedAt: now })
+      .set({ status: "OPEN", routeTo, dispatchedAt: null, dispatchedBy: null, updatedAt: now })
       .where(eq(tyreTreadInterventionsTable.id, existing.id))
     revalidatePath(TYRE_PATH)
     return { success: true, data: { id: existing.id, status: "OPEN", baselineResetDate: null } }
@@ -378,8 +397,9 @@ export async function resolveTyreIntervention(
   input: z.input<typeof resolveSchema>
 ): Promise<TyreActionResult<TyreInterventionResult>> {
   try {
-    await requireTyreHealthAccess()
+    const userId = await requireTyreHealthAccess()
     const data = resolveSchema.parse(input)
+    const resolvedBy = await actorName(userId)
     const baselineResetDate = await latestInspectionDate(data.fleetId)
     if (!baselineResetDate) throw new Error(`No mm readings found for ${data.fleetId}`)
     const now = new Date()
@@ -393,6 +413,7 @@ export async function resolveTyreIntervention(
           status: "RESOLVED",
           resolvedAt: now,
           resolutionNote: data.note,
+          resolvedBy,
           baselineResetDate,
           updatedAt: now,
         })
@@ -413,6 +434,7 @@ export async function resolveTyreIntervention(
           issueSummary: finding?.summary ?? "Manual check",
           resolvedAt: now,
           resolutionNote: data.note,
+          resolvedBy,
           baselineResetDate,
         })
         .returning({ id: tyreTreadInterventionsTable.id })

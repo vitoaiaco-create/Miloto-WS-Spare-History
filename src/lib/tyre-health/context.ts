@@ -33,6 +33,9 @@ export type ContextIntervention = {
   resolvedAt: string | null
   resolutionNote: string | null
   baselineResetDate: string | null
+  /** Audit stamps: display names, null when unknown or automatic. */
+  dispatchedBy: string | null
+  resolvedBy: string | null
 }
 
 export const CONTEXT_WORKSHOP_EVENT_LABELS = ["Wheel Alignment"] as const
@@ -265,6 +268,7 @@ function baselineEntries(interventions: readonly ContextIntervention[]): Activit
     if (row.status !== "RESOLVED" || row.baselineResetDate === null) return []
     const note = row.resolutionNote?.trim() || "Marked done"
     const axleLabel = axleLabelOf(row.axleKey)
+    const by = row.resolvedBy?.trim() ? ` · by ${row.resolvedBy.trim()}` : ""
     return [
       {
         key: `reset-${row.id}`,
@@ -272,7 +276,7 @@ function baselineEntries(interventions: readonly ContextIntervention[]): Activit
         date: row.baselineResetDate,
         axleKey: row.axleKey,
         title: "Baseline Reset",
-        summary: `${axleLabel} · ${note}`,
+        summary: `${axleLabel} · ${note}${by}`,
         milestone: `Baseline Reset · ${formatShortDay(row.baselineResetDate)} · ${note}`,
         detail: [row.issueSummary],
       },

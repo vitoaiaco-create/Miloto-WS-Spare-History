@@ -803,6 +803,75 @@ describe("rules engine: baseline reset", () => {
   })
 })
 
+describe("rules engine: baseline-anchored edge wear", () => {
+  // P3 (Drive 1, left outer) wears 15|13 = 2.0 mm on one shoulder; average
+  // 14 like every other wheel, so only the edge-wear rule is in play.
+  const base = readingsAt("MTL01", "TRUCK", "2026-12-11", truckWheels({ 3: [15, 13] }, 14))
+  const reset: TyreInterventionInput = {
+    id: 1,
+    fleetId: "MTL01",
+    axleKey: "DRIVE_1",
+    status: "RESOLVED",
+    baselineResetDate: "2026-12-11",
+  }
+  const step = (date: string, p3: [number, number]) =>
+    readingsAt("MTL01", "TRUCK", date, truckWheels({ 3: p3 }, 14))
+  const flipped = [...base, ...step("2026-12-12", [13, 15])]
+  const jitter = [...flipped, ...step("2026-12-13", [14, 15])]
+  const backAgain = [...jitter, ...step("2026-12-14", [13, 15])]
+  const widened = [...backAgain, ...step("2026-12-15", [15, 12])]
+  const p3 = (analysis: VehicleAnalysis) => analysis.wheels.find((wheel) => wheel.position === 3)
+
+  it("flags 15|13 before it is attended", () => {
+    const analysis = analyzeVehicle("MTL01", base, [], [])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
+  })
+
+  it("keeps a flipped 13|15 green after the reset, acknowledged", () => {
+    const analysis = analyzeVehicle("MTL01", flipped, [], [reset])
+    expect(axle(analysis, "DRIVE_1").status).toBe("GREEN")
+    expect(p3(analysis)).toMatchObject({ mmIn: 13, mmOut: 15, status: "GREEN", baselineAcknowledged: true })
+    expect(analysis.findings).toHaveLength(0)
+  })
+
+  it("stays green on 14|15 jitter (1.0 mm: green on its own, no badge)", () => {
+    const analysis = analyzeVehicle("MTL01", jitter, [], [reset])
+    expect(axle(analysis, "DRIVE_1").status).toBe("GREEN")
+    expect(p3(analysis)?.status).toBe("GREEN")
+    expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
+  })
+
+  it("stays green and acknowledged when it goes back to 13|15", () => {
+    const analysis = analyzeVehicle("MTL01", backAgain, [], [reset])
+    expect(axle(analysis, "DRIVE_1").status).toBe("GREEN")
+    expect(p3(analysis)?.baselineAcknowledged).toBe(true)
+  })
+
+  it("re-flags edge wear once the gap widens past the baseline (15|12 = 3.0 mm)", () => {
+    const analysis = analyzeVehicle("MTL01", widened, [], [reset])
+    expect(codes(analysis, "DRIVE_1")).toContain("SCRUB:RED")
+    expect(p3(analysis)?.status).toBe("RED")
+    expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
+    expect(analysis.findings.map((finding) => finding.axleKey)).toEqual(["DRIVE_1"])
+  })
+
+  it("starts a tyre swapped in after the reset fresh at 0 mm", () => {
+    const swap = movement({ movementDate: "2026-12-12", toFleet: "MTL01", toPosition: 3 })
+    const analysis = analyzeVehicle("MTL01", flipped, [swap], [reset])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    expect(p3(analysis)?.baselineAcknowledged).toBeUndefined()
+  })
+
+  it("only tolerates the wheel that carried the gap on the reset date", () => {
+    const other = [...base, ...readingsAt("MTL01", "TRUCK", "2026-12-12", truckWheels({ 3: [13, 15], 4: [15, 13] }, 14))]
+    const analysis = analyzeVehicle("MTL01", other, [], [reset])
+    expect(codes(analysis, "DRIVE_1")).toEqual(["SCRUB:AMBER"])
+    expect(axle(analysis, "DRIVE_1").issues[0].positions).toEqual([4])
+    expect(p3(analysis)?.baselineAcknowledged).toBe(true)
+  })
+})
+
 describe("planInterventionSync", () => {
   it("creates new findings, refreshes active rows and auto-resolves cleared OPEN rows", () => {
     const analysis = analyzeVehicle(
@@ -847,6 +916,8 @@ describe("overview, messages and PDFs", () => {
     resolvedAt: null,
     resolutionNote: null,
     baselineResetDate: null,
+    dispatchedBy: null,
+    resolvedBy: null,
     createdAt: "2026-11-25T08:00:00.000Z",
     ...partial,
   })
@@ -1105,6 +1176,135 @@ describe("overview, messages and PDFs", () => {
   })
 })
 
+describe("management audit: diary filters, returned-after-fix, user stamp", () => {
+  const now = new Date(Date.UTC(2026, 11, 12, 10))
+  const row = (partial: Partial<TyreInterventionRow> & Pick<TyreInterventionRow, "id">): TyreInterventionRow => ({
+    fleetId: "MTL01",
+    assetType: "TRUCK",
+    axleKey: "DRIVE_1",
+    routeTo: "WORKSHOP",
+    severity: "RED",
+    status: "RESOLVED",
+    issueSummary: "Drive 1 gap",
+    dispatchedAt: null,
+    resolvedAt: null,
+    resolutionNote: null,
+    baselineResetDate: null,
+    dispatchedBy: null,
+    resolvedBy: null,
+    createdAt: "2026-08-01T08:00:00.000Z",
+    ...partial,
+  })
+  const auto = "Auto-cleared: latest reading back within limits"
+
+  describe("diaryRows filters", () => {
+    const overview = buildTyreHealthOverview({
+      now,
+      vehicles: [],
+      interventions: [
+        row({ id: 20, status: "IN_WORKSHOP", dispatchedAt: "2026-12-10T08:00:00.000Z", dispatchedBy: "Sam Phiri" }),
+        row({ id: 21, resolvedAt: "2026-12-05T09:00:00.000Z", baselineResetDate: "2026-12-04", resolutionNote: "Wheel Alignment", resolvedBy: "Jane Doe" }),
+        row({ id: 22, axleKey: "STEER", resolvedAt: "2026-12-06T09:00:00.000Z", resolutionNote: auto }),
+        row({ id: 23, axleKey: "DRIVE_2", routeTo: "TYRE_BAY", resolvedAt: "2026-11-01T09:00:00.000Z", baselineResetDate: "2026-10-31", resolutionNote: "Tyre Rotated" }),
+        row({ id: 24, axleKey: "DRIVE_2", resolvedAt: "2026-10-20T09:00:00.000Z", resolutionNote: auto }),
+        // Older than 90 days: outside every period.
+        row({ id: 25, resolvedAt: "2026-08-01T09:00:00.000Z", baselineResetDate: "2026-07-31", resolutionNote: "Old fix" }),
+      ],
+      anomalies: [],
+      syncedThrough: { mmFile: null, movements: null },
+    })
+    const ids = (rows: TyreInterventionRow[]) => rows.map((entry) => entry.id)
+
+    it("keeps the existing default: everything resolved this month", () => {
+      expect(ids(diaryRows(overview, "COMPLETED"))).toEqual([22, 21])
+      expect(diaryRows(overview, "COMPLETED").length).toBe(overview.kpis.resolvedThisMonth)
+    })
+
+    it("splits manual resets from auto-clears within this month", () => {
+      expect(ids(diaryRows(overview, "COMPLETED", "ALL", { type: "MANUAL" }))).toEqual([21])
+      expect(ids(diaryRows(overview, "COMPLETED", "ALL", { type: "AUTO", period: "MONTH" }))).toEqual([22])
+    })
+
+    it("widens to the last 90 days", () => {
+      expect(ids(diaryRows(overview, "COMPLETED", "ALL", { type: "MANUAL", period: "LAST_90_DAYS" }))).toEqual([21, 23])
+      expect(ids(diaryRows(overview, "COMPLETED", "ALL", { type: "AUTO", period: "LAST_90_DAYS" }))).toEqual([22, 24])
+      expect(ids(diaryRows(overview, "COMPLETED", "ALL", { type: "ALL", period: "LAST_90_DAYS" }))).toEqual([22, 21, 23, 24])
+    })
+
+    it("combines with the destination filter and leaves Dispatched alone", () => {
+      expect(
+        ids(diaryRows(overview, "COMPLETED", "TYRE_BAY", { type: "MANUAL", period: "LAST_90_DAYS" }))
+      ).toEqual([23])
+      expect(ids(diaryRows(overview, "DISPATCHED", "ALL", { type: "AUTO", period: "MONTH" }))).toEqual([20])
+      expect(diaryRows(overview, "DISPATCHED")[0].dispatchedBy).toBe("Sam Phiri")
+      expect(diaryRows(overview, "COMPLETED", "ALL", { type: "MANUAL" })[0].resolvedBy).toBe("Jane Doe")
+    })
+  })
+
+  describe("returnedAfterFix", () => {
+    // Steer, Drive 1 and Drive 2 all re-flag Red (2.0 mm L-R gaps).
+    const truck = analyzeVehicle(
+      "MTL01",
+      readingsAt("MTL01", "TRUCK", "2026-12-10", truckWheels({ 1: 14, 5: 10, 6: 10, 9: 10, 10: 10 })),
+      [],
+      []
+    )
+    const overview = buildTyreHealthOverview({
+      now,
+      vehicles: [truck],
+      interventions: [
+        row({ id: 30, resolvedAt: "2026-11-20T09:00:00.000Z", baselineResetDate: "2026-11-19", resolutionNote: "Earlier fix" }),
+        row({ id: 31, resolvedAt: "2026-12-01T09:00:00.000Z", baselineResetDate: "2026-11-30", resolutionNote: "Wheel Alignment", resolvedBy: "Jane Doe" }),
+        // Auto-cleared: not a fix.
+        row({ id: 32, axleKey: "DRIVE_2", resolvedAt: "2026-12-05T09:00:00.000Z", resolutionNote: auto }),
+        // Manual, but 53 days ago.
+        row({ id: 33, axleKey: "STEER", resolvedAt: "2026-10-20T09:00:00.000Z", baselineResetDate: "2026-10-19", resolutionNote: "Kingpin" }),
+        // Another vehicle's fix never leaks across.
+        row({ id: 34, fleetId: "MTL02", axleKey: "DRIVE_2", resolvedAt: "2026-12-08T09:00:00.000Z", baselineResetDate: "2026-12-07" }),
+      ],
+      anomalies: [],
+      syncedThrough: { mmFile: null, movements: null },
+    })
+    const queueRow = (axleKey: TyreAxleKey) => {
+      const found = overview.queue.find((entry) => entry.axleKey === axleKey)
+      if (!found) throw new Error(`queue row ${axleKey} missing`)
+      return found
+    }
+
+    it("marks an axle re-flagged within 30 days of a manual reset, using the latest fix", () => {
+      expect(queueRow("DRIVE_1").returnedAfterFix).toEqual({
+        resetDate: "2026-11-30",
+        note: "Wheel Alignment",
+        by: "Jane Doe",
+      })
+    })
+
+    it("ignores auto-clears and fixes older than 30 days", () => {
+      expect(queueRow("DRIVE_2").returnedAfterFix).toBeNull()
+      expect(queueRow("STEER").returnedAfterFix).toBeNull()
+    })
+  })
+
+  it("appends the resolver to Baseline Reset entries in the activity log", () => {
+    const log = buildVehicleActivityLog({
+      context: {
+        since: "2026-09-13",
+        interventions: [
+          contextIntervention({ id: 1, baselineResetDate: "2026-11-28", resolutionNote: "Wheel Alignment", resolvedBy: "Jane Doe" }),
+          contextIntervention({ id: 2, axleKey: "STEER", baselineResetDate: "2026-11-20", resolutionNote: "Tyre Rotated" }),
+        ],
+        workshopEvents: [],
+        spares: [],
+      },
+      swaps: [],
+    })
+    expect(log.map((entry) => entry.summary)).toEqual([
+      "Drive 1 · Wheel Alignment · by Jane Doe",
+      "Steer · Tyre Rotated",
+    ])
+  })
+})
+
 describe("workshop copy", () => {
   const messages = (wheels: Wheels, key: TyreAxleKey) =>
     axle(
@@ -1191,6 +1391,8 @@ function contextIntervention(partial: Partial<ContextIntervention> & Pick<Contex
     resolvedAt: "2026-11-28T09:00:00.000Z",
     resolutionNote: null,
     baselineResetDate: null,
+    dispatchedBy: null,
+    resolvedBy: null,
     ...partial,
   }
 }

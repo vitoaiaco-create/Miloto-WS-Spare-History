@@ -63,7 +63,9 @@ import {
   isMechanicalPull,
   type TyreDataCheckRow,
   type TyreDiaryDestination,
+  type TyreDiaryPeriod,
   type TyreDiaryStatus,
+  type TyreDiaryType,
   type TyreHealthOverview,
   type TyreInterventionRow,
   type TyreQueueRow,
@@ -177,6 +179,38 @@ function SeverityBadge({ severity }: { severity: TyreQueueRow["severity"] }) {
   )
 }
 
+function returnedAfterFixTitle(fix: NonNullable<TyreQueueRow["returnedAfterFix"]>): string {
+  return [
+    `Reset ${formatShortDay(fix.resetDate)}`,
+    fix.note?.trim() || null,
+    fix.by?.trim() ? `by ${fix.by.trim()}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+}
+
+/** The axle was manually fixed (baseline reset) recently and has re-flagged. */
+function ReturnedAfterFixBadge({ row }: { row: TyreQueueRow }) {
+  if (!row.returnedAfterFix) return null
+  const title = returnedAfterFixTitle(row.returnedAfterFix)
+  return (
+    <Badge
+      variant="outline"
+      title={title}
+      aria-label={`Returned after fix: ${title}`}
+      className={cn(
+        "gap-1 text-[10px]",
+        row.severity === "RED"
+          ? "border-red-500/60 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400"
+          : "border-amber-500/60 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400"
+      )}
+    >
+      <TriangleAlertIcon className="size-3" />
+      Returned after fix
+    </Badge>
+  )
+}
+
 function RouteLabel({ route, swapMismatch }: { route: TyreRoute; swapMismatch: boolean }) {
   if (route === "TYRE_BAY" && swapMismatch) {
     return (
@@ -250,7 +284,10 @@ function ActionQueue({
                   </span>
                 </TableCell>
                 <TableCell className="align-top">
-                  <SeverityBadge severity={row.severity} />
+                  <div className="flex flex-col items-start gap-1">
+                    <SeverityBadge severity={row.severity} />
+                    <ReturnedAfterFixBadge row={row} />
+                  </div>
                 </TableCell>
                 <TableCell className="max-w-md align-top whitespace-normal">
                   <IssueBullets issues={row.issues} />
@@ -283,9 +320,12 @@ function ActionQueue({
                     {row.axleLabel} · {row.assetType === "TRUCK" ? "Truck" : "Trailer"}
                   </span>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <SeverityBadge severity={row.severity} />
-                  <span className="text-xs text-muted-foreground tabular-nums">{row.daysOpen}d</span>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <div className="flex items-center gap-2">
+                    <SeverityBadge severity={row.severity} />
+                    <span className="text-xs text-muted-foreground tabular-nums">{row.daysOpen}d</span>
+                  </div>
+                  <ReturnedAfterFixBadge row={row} />
                 </div>
               </div>
               <IssueBullets issues={row.issues} />
@@ -585,6 +625,46 @@ const DIARY_DESTINATION_OPTIONS: readonly { value: TyreDiaryDestination; label: 
   { value: "TYRE_BAY", label: "Tyre Bay" },
 ]
 
+const DIARY_TYPE_OPTIONS: readonly { value: TyreDiaryType; label: string }[] = [
+  { value: "MANUAL", label: "Manual Resets" },
+  { value: "AUTO", label: "Auto-Cleared" },
+  { value: "ALL", label: "All" },
+]
+
+const DIARY_PERIOD_OPTIONS: readonly { value: TyreDiaryPeriod; label: string }[] = [
+  { value: "MONTH", label: "This Month" },
+  { value: "LAST_90_DAYS", label: "Last 90 Days" },
+]
+
+/** Who dispatched (Dispatched view) or marked it done (Completed view). */
+function actorOf(row: TyreInterventionRow, dispatched: boolean): string | null {
+  const name = (dispatched ? row.dispatchedBy : row.resolvedBy)?.trim()
+  return name ? name : null
+}
+
+function ByCell({
+  row,
+  dispatched,
+  className = "text-sm",
+}: {
+  row: TyreInterventionRow
+  dispatched: boolean
+  className?: string
+}) {
+  const name = actorOf(row, dispatched)
+  if (name) return <span className={cn("text-foreground", className)}>{name}</span>
+  return (
+    <span className={cn("text-muted-foreground", className)}>
+      {!dispatched && !row.baselineResetDate ? "System" : "—"}
+    </span>
+  )
+}
+
+function completedCaption(type: TyreDiaryType, period: TyreDiaryPeriod): string {
+  const what = type === "MANUAL" ? "Manual resets" : type === "AUTO" ? "Auto-cleared" : "Resolved"
+  return `${what} ${period === "MONTH" ? "this month" : "in the last 90 days"}`
+}
+
 function destinationName(row: TyreInterventionRow): string {
   return row.routeTo === "TYRE_BAY" ? "Tyre Bay" : "Workshop"
 }
@@ -637,6 +717,10 @@ function ActionDiary({
   onStatusChange,
   destination,
   onDestinationChange,
+  type,
+  onTypeChange,
+  period,
+  onPeriodChange,
   today,
   onOpen,
 }: {
@@ -645,10 +729,14 @@ function ActionDiary({
   onStatusChange: (status: TyreDiaryStatus) => void
   destination: TyreDiaryDestination
   onDestinationChange: (destination: TyreDiaryDestination) => void
+  type: TyreDiaryType
+  onTypeChange: (type: TyreDiaryType) => void
+  period: TyreDiaryPeriod
+  onPeriodChange: (period: TyreDiaryPeriod) => void
   today: string
   onOpen: (row: TyreInterventionRow) => void
 }) {
-  const rows = diaryRows(overview, status, destination)
+  const rows = diaryRows(overview, status, destination, { type, period })
   const dispatched = status === "DISPATCHED"
 
   return (
@@ -661,8 +749,14 @@ function ActionDiary({
           options={DIARY_DESTINATION_OPTIONS}
           onChange={onDestinationChange}
         />
+        {dispatched ? null : (
+          <>
+            <Segmented label="Resolution type" value={type} options={DIARY_TYPE_OPTIONS} onChange={onTypeChange} />
+            <Segmented label="Period" value={period} options={DIARY_PERIOD_OPTIONS} onChange={onPeriodChange} />
+          </>
+        )}
         <span className="ml-auto text-xs text-muted-foreground">
-          {dispatched ? "Currently in the Workshop / Tyre Bay" : "Resolved this month"}
+          {dispatched ? "Currently in the Workshop / Tyre Bay" : completedCaption(type, period)}
         </span>
       </div>
 
@@ -670,7 +764,7 @@ function ActionDiary({
         <p className="py-10 text-center text-sm text-muted-foreground">
           {dispatched
             ? "Nothing is currently in the workshop or tyre bay."
-            : "Nothing has been resolved this month yet."}
+            : `Nothing matches: ${completedCaption(type, period).toLowerCase()}.`}
         </p>
       ) : (
         <>
@@ -683,12 +777,14 @@ function ActionDiary({
                   {dispatched ? (
                     <>
                       <TableHead>Issue</TableHead>
+                      <TableHead>By</TableHead>
                       <TableHead className="text-right">Sent</TableHead>
                     </>
                   ) : (
                     <>
                       <TableHead>Action Taken</TableHead>
                       <TableHead>Baseline Reset</TableHead>
+                      <TableHead>By</TableHead>
                       <TableHead className="text-right">Completed</TableHead>
                     </>
                   )}
@@ -710,6 +806,9 @@ function ActionDiary({
                           <TableCell className="max-w-md align-top text-sm whitespace-normal">
                             {row.issueSummary}
                           </TableCell>
+                          <TableCell className="align-top whitespace-nowrap">
+                            <ByCell row={row} dispatched />
+                          </TableCell>
                           <TableCell className="text-right align-top whitespace-nowrap">
                             <span className="text-sm">{sent.day}</span>
                             <span className="block text-xs text-muted-foreground tabular-nums">{sent.days}</span>
@@ -727,6 +826,9 @@ function ActionDiary({
                             )}
                           >
                             {baselineText(row)}
+                          </TableCell>
+                          <TableCell className="align-top whitespace-nowrap">
+                            <ByCell row={row} dispatched={false} />
                           </TableCell>
                           <TableCell className="text-right align-top text-sm whitespace-nowrap">
                             {completedDay(row)}
@@ -774,6 +876,9 @@ function ActionDiary({
                           </span>
                         </>
                       )}
+                      <span>
+                        By: <ByCell row={row} dispatched={dispatched} className="font-medium" />
+                      </span>
                     </div>
                   </button>
                 </li>
@@ -992,6 +1097,8 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
   const [tab, setTab] = useState<TabValue>("red")
   const [diaryStatus, setDiaryStatus] = useState<TyreDiaryStatus>("DISPATCHED")
   const [diaryDestination, setDiaryDestination] = useState<TyreDiaryDestination>("ALL")
+  const [diaryType, setDiaryType] = useState<TyreDiaryType>("MANUAL")
+  const [diaryPeriod, setDiaryPeriod] = useState<TyreDiaryPeriod>("MONTH")
   const [search, setSearch] = useState("")
   const [selected, setSelected] = useState<Selection | null>(null)
   const [exporting, setExporting] = useState(false)
@@ -1218,6 +1325,10 @@ export function TyreHealthWorkspace({ overview }: { overview: TyreHealthOverview
                 onStatusChange={setDiaryStatus}
                 destination={diaryDestination}
                 onDestinationChange={setDiaryDestination}
+                type={diaryType}
+                onTypeChange={setDiaryType}
+                period={diaryPeriod}
+                onPeriodChange={setDiaryPeriod}
                 today={today}
                 onOpen={(row) => open(row.fleetId, row.axleKey, 2)}
               />

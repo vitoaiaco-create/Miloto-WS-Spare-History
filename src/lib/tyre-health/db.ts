@@ -38,6 +38,7 @@ import {
   type VehicleAnalysis,
 } from "./rules"
 import {
+  RESOLVED_WINDOW_DAYS,
   buildTyreHealthOverview,
   type TyreAnomalyRow,
   type TyreHealthOverview,
@@ -119,6 +120,8 @@ function toInterventionRow(row: InterventionDbRow): TyreInterventionRow {
     resolvedAt: row.resolvedAt?.toISOString() ?? null,
     resolutionNote: row.resolutionNote,
     baselineResetDate: row.baselineResetDate,
+    dispatchedBy: row.dispatchedBy,
+    resolvedBy: row.resolvedBy,
     createdAt: row.createdAt.toISOString(),
   }
 }
@@ -252,7 +255,7 @@ export async function latestSyncDates(): Promise<{
 
 export async function getTyreHealthOverview(): Promise<TyreHealthOverview> {
   const now = new Date()
-  const resolvedSince = new Date(now.getTime() - 62 * 86_400_000)
+  const resolvedSince = new Date(now.getTime() - RESOLVED_WINDOW_DAYS * 86_400_000)
   const [{ vehicles, interventions }, anomalies, syncedThrough] = await Promise.all([
     analyzeAllVehicles(),
     db
@@ -364,6 +367,8 @@ export async function loadTyreVehicleContext(fleetId: string): Promise<TyreVehic
       resolvedAt: row.resolvedAt?.toISOString() ?? null,
       resolutionNote: row.resolutionNote,
       baselineResetDate: row.baselineResetDate,
+      dispatchedBy: row.dispatchedBy,
+      resolvedBy: row.resolvedBy,
     }))
 
   if (assetIds.length === 0) {

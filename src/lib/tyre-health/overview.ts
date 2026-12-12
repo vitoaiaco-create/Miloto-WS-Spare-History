@@ -30,6 +30,9 @@ export type TyreInterventionRow = {
   resolvedAt: string | null
   resolutionNote: string | null
   baselineResetDate: string | null
+  /** Audit stamps: display names, null when unknown or automatic. */
+  dispatchedBy: string | null
+  resolvedBy: string | null
   createdAt: string
 }
 
@@ -67,6 +70,18 @@ export type TyreQueueRow = {
   interventionId: number | null
   interventionStatus: TyreInterventionStatus | null
   daysOpen: number
+  /**
+   * The latest manual Mark Done (baseline reset) on this axle within the
+   * last `RETURNED_AFTER_FIX_DAYS` days: the fault came back after a fix.
+   */
+  returnedAfterFix: TyreReturnedAfterFix | null
+}
+
+export type TyreReturnedAfterFix = {
+  /** `YYYY-MM-DD` baseline-reset date. */
+  resetDate: string
+  note: string | null
+  by: string | null
 }
 
 export type TyreDataCheckRow = {
@@ -113,6 +128,28 @@ export type TyreHealthOverview = {
 
 export type TyreDiaryStatus = "DISPATCHED" | "COMPLETED"
 export type TyreDiaryDestination = "ALL" | TyreRoute
+/** Completed view: manual Mark Done (baseline reset) vs engine auto-clears. */
+export type TyreDiaryType = "MANUAL" | "AUTO" | "ALL"
+/** Completed view: the KPI month, or the whole loaded window. */
+export type TyreDiaryPeriod = "MONTH" | "LAST_90_DAYS"
+
+export type TyreDiaryFilters = {
+  /** Default `ALL`. */
+  type?: TyreDiaryType
+  /** Default `MONTH` (matches the Resolved KPI). */
+  period?: TyreDiaryPeriod
+}
+
+/** Resolved interventions loaded with the overview (and the Last 90 Days filter). */
+export const RESOLVED_WINDOW_DAYS = 90
+/** A manual fix this recent makes a re-flagged axle "Returned after fix". */
+export const RETURNED_AFTER_FIX_DAYS = 30
+
+const DAY_MS = 86_400_000
+
+export function isManualReset(row: TyreInterventionRow): boolean {
+  return row.status === "RESOLVED" && row.baselineResetDate !== null
+}
 
 export type BuildOverviewInput = {
   now: Date
@@ -133,23 +170,35 @@ export function isDispatched(row: TyreInterventionRow): boolean {
 }
 
 /**
- * Action Diary rows: what is currently dispatched, or what was resolved this
- * month (the `generatedAt` month, matching the Resolved KPI), optionally
- * narrowed to one destination. Newest first, as the overview stores them.
+ * Action Diary rows: what is currently dispatched, or what was resolved in
+ * the chosen period (default: the `generatedAt` month, matching the Resolved
+ * KPI; or the last `RESOLVED_WINDOW_DAYS` days), optionally narrowed to one
+ * destination and, for Completed, to manual resets or auto-clears. Newest
+ * first, as the overview stores them.
  */
 export function diaryRows(
   overview: Pick<TyreHealthOverview, "generatedAt" | "dispatchedInterventions" | "resolvedInterventions">,
   status: TyreDiaryStatus,
-  destination: TyreDiaryDestination = "ALL"
+  destination: TyreDiaryDestination = "ALL",
+  filters: TyreDiaryFilters = {}
 ): TyreInterventionRow[] {
+  const byDestination = (row: TyreInterventionRow) =>
+    destination === "ALL" || row.routeTo === destination
+  if (status === "DISPATCHED") return overview.dispatchedInterventions.filter(byDestination)
+
+  const { type = "ALL", period = "MONTH" } = filters
   const monthPrefix = overview.generatedAt.slice(0, 7)
-  const rows =
-    status === "DISPATCHED"
-      ? overview.dispatchedInterventions
-      : overview.resolvedInterventions.filter(
-          (row) => row.resolvedAt !== null && row.resolvedAt.slice(0, 7) === monthPrefix
-        )
-  return destination === "ALL" ? rows : rows.filter((row) => row.routeTo === destination)
+  const since = new Date(
+    new Date(overview.generatedAt).getTime() - RESOLVED_WINDOW_DAYS * DAY_MS
+  ).toISOString()
+  return overview.resolvedInterventions.filter((row) => {
+    if (row.resolvedAt === null) return false
+    const inPeriod =
+      period === "MONTH" ? row.resolvedAt.slice(0, 7) === monthPrefix : row.resolvedAt >= since
+    const manual = row.baselineResetDate !== null
+    const typeOk = type === "ALL" || (type === "MANUAL" ? manual : !manual)
+    return inPeriod && typeOk && byDestination(row)
+  })
 }
 
 export function isMechanicalPull(row: TyreQueueRow): boolean {
@@ -163,9 +212,16 @@ export function isMechanicalMonitor(row: TyreQueueRow): boolean {
 export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOverview {
   const today = isoDay(input.now)
   const activeByAxle = new Map<string, TyreInterventionRow>()
+  // Latest manual fix per axle within the returned-after-fix window.
+  const fixSince = new Date(input.now.getTime() - RETURNED_AFTER_FIX_DAYS * DAY_MS).toISOString()
+  const recentFixByAxle = new Map<string, TyreInterventionRow>()
   for (const row of input.interventions) {
+    const key = `${row.fleetId}|${row.axleKey}`
     if (TYRE_ACTIVE_INTERVENTION_STATUSES.includes(row.status)) {
-      activeByAxle.set(`${row.fleetId}|${row.axleKey}`, row)
+      activeByAxle.set(key, row)
+    } else if (isManualReset(row) && row.resolvedAt !== null && row.resolvedAt >= fixSince) {
+      const current = recentFixByAxle.get(key)
+      if (!current || (current.resolvedAt ?? "") < row.resolvedAt) recentFixByAxle.set(key, row)
     }
   }
 
@@ -176,6 +232,7 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
     for (const finding of vehicle.findings) {
       const active = activeByAxle.get(`${finding.fleetId}|${finding.axleKey}`) ?? null
       const openedOn = active ? active.createdAt.slice(0, 10) : finding.latestDate
+      const fix = recentFixByAxle.get(`${finding.fleetId}|${finding.axleKey}`) ?? null
       queue.push({
         key: `${finding.fleetId}|${finding.axleKey}`,
         fleetId: finding.fleetId,
@@ -195,6 +252,10 @@ export function buildTyreHealthOverview(input: BuildOverviewInput): TyreHealthOv
         interventionId: active?.id ?? null,
         interventionStatus: active?.status ?? null,
         daysOpen: Math.max(0, daysBetweenIso(openedOn, today)),
+        returnedAfterFix:
+          fix && fix.baselineResetDate !== null
+            ? { resetDate: fix.baselineResetDate, note: fix.resolutionNote, by: fix.resolvedBy }
+            : null,
       })
     }
     for (const check of vehicle.dataChecks) {

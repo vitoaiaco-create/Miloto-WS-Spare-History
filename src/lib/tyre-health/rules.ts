@@ -146,6 +146,12 @@ export type WheelReading = {
   mmOut: number
   date: string
   status: WheelStatus
+  /**
+   * Green only because its edge gap is within the gap recorded on the axle's
+   * baseline-reset date (uneven wear already attended to). Set when the gap
+   * would otherwise trip the axle's edge-wear rule; absent otherwise.
+   */
+  baselineAcknowledged?: boolean
 }
 
 export type AxleState = {
@@ -300,11 +306,30 @@ export function isBalanced(metrics: SnapshotMetrics): boolean {
   return metrics.twinGaps.every((twin) => twin.gap < THRESHOLDS.balancedTwin)
 }
 
+/** Edge gap (|IN - OUT|) a wheel is allowed after a baseline reset, by position. */
+export type EdgeBaseline = ReadonlyMap<number, number>
+
+/** Edge-wear threshold for the axle: the gap at which a single wheel alerts. */
+function edgeAlertThreshold(axle: AxleDefinition): number {
+  return axle.isSteer ? THRESHOLDS.steerAmber : THRESHOLDS.scrubAmber
+}
+
+/**
+ * Baseline-anchored edge wear: a post-reset gap no wider than the one
+ * recorded on the reset date (in either direction, so a flipped `15|13` ->
+ * `13|15` is the same 2.0 mm) has already been attended to.
+ */
+function edgeWithinBaseline(edgeBaseline: EdgeBaseline, position: number, scrub: number): boolean {
+  const allowed = edgeBaseline.get(position)
+  return allowed !== undefined && allowed > 0 && scrub <= allowed
+}
+
 function evaluateStatic(
   axle: AxleDefinition,
   snap: Snapshot,
   metrics: SnapshotMetrics,
-  lrAmberAllowed: boolean
+  lrAmberAllowed: boolean,
+  edgeBaseline: EdgeBaseline = new Map()
 ): AxleIssue[] {
   const issues: AxleIssue[] = []
   const positions = axlePositions(axle)
@@ -316,6 +341,7 @@ function evaluateStatic(
       const point = snap.get(position)
       if (!point) continue
       const scrub = mm(Math.abs(point.mmIn - point.mmOut))
+      if (edgeWithinBaseline(edgeBaseline, position, scrub)) continue
       if (scrub >= THRESHOLDS.steerRed) {
         issues.push({
           code: "STEER_SCRUB",
@@ -383,6 +409,7 @@ function evaluateStatic(
     const point = snap.get(position)
     if (!point) continue
     const scrub = mm(Math.abs(point.mmIn - point.mmOut))
+    if (edgeWithinBaseline(edgeBaseline, position, scrub)) continue
     if (scrub >= THRESHOLDS.scrubAmber) scrubbed.push({ position, scrub })
   }
   for (const { position, scrub } of scrubbed) {
@@ -563,6 +590,29 @@ function latestBaseline(
   return latest
 }
 
+/**
+ * Each wheel's edge gap on the baseline-reset date. A wheel with a logged
+ * movement after the reset carries a new tyre, which starts fresh at 0.
+ */
+export function edgeBaselineAt(
+  positions: readonly number[],
+  baselineResetDate: string | null,
+  seriesAt: (position: number) => readonly { date: string; mmIn: number; mmOut: number }[],
+  movementsAt: (position: number) => readonly TyreMovementInput[] | undefined
+): Map<number, number> {
+  const baseline = new Map<number, number>()
+  if (baselineResetDate === null) return baseline
+  for (const position of positions) {
+    const point = seriesAt(position).find((entry) => entry.date === baselineResetDate)
+    if (!point) continue
+    const swappedSince = (movementsAt(position) ?? []).some(
+      (movement) => movement.movementDate > baselineResetDate
+    )
+    baseline.set(position, swappedSince ? 0 : mm(Math.abs(point.mmIn - point.mmOut)))
+  }
+  return baseline
+}
+
 function dropIssue(
   position: number,
   value: number,
@@ -640,10 +690,18 @@ export function analyzeVehicle(
   const swaps: SwapEvent[] = []
   const dataChecks: DataCheck[] = []
   const wheelStatus = new Map<number, WheelStatus>()
+  /** Wheels kept Green by baseline-anchored edge wear, with the date it applies to. */
+  const acknowledgedOn = new Map<number, string>()
 
   for (const axle of AXLE_LAYOUTS[axleConfig]) {
     const positions = axlePositions(axle)
     const baselineResetDate = latestBaseline(interventions, fleetId, axle.key)
+    const edgeBaseline = edgeBaselineAt(
+      positions,
+      baselineResetDate,
+      (position) => rawSeries.get(position) ?? [],
+      (position) => candidatesByPosition.get(position)
+    )
 
     // Baseline reset: after a RESOLVED intervention only readings taken
     // AFTER the reset date (i.e. after the fix) are evaluated.
@@ -698,7 +756,9 @@ export function analyzeVehicle(
     }
 
     const issues: AxleIssue[] =
-      latestDate === null ? [] : evaluateStatic(axle, latestSnap, metrics, lrAmberAllowed)
+      latestDate === null
+        ? []
+        : evaluateStatic(axle, latestSnap, metrics, lrAmberAllowed, edgeBaseline)
 
     let swapMismatch = false
     const latestSwapPositions: number[] = []
@@ -791,6 +851,14 @@ export function analyzeVehicle(
             ? "SWAP"
             : "GREEN"
       wheelStatus.set(position, wheel)
+
+      const point = latestSnap.get(position)
+      if (wheel === "GREEN" && point && latestDate !== null) {
+        const scrub = mm(Math.abs(point.mmIn - point.mmOut))
+        if (scrub >= edgeAlertThreshold(axle) && edgeWithinBaseline(edgeBaseline, position, scrub)) {
+          acknowledgedOn.set(position, latestDate)
+        }
+      }
     }
 
     axles.push({
@@ -836,6 +904,8 @@ export function analyzeVehicle(
       mmOut: latest.mmOut,
       date: latest.date,
       status: wheelStatus.get(position) ?? "GREEN",
+      // Only when the tile shows the reading that was acknowledged.
+      ...(acknowledgedOn.get(position) === latest.date ? { baselineAcknowledged: true } : {}),
     })
   }
 
