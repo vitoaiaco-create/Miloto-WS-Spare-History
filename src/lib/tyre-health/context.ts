@@ -398,8 +398,9 @@ export function filterActivityLog(
  * `result[i]` holds the milestones drawn directly above row `i`: dated on or
  * after that row's inspection and before the next newer one, so the readings
  * above a milestone were taken after it. Only baseline resets on `axleKey`
- * and vehicle-wide workshop events / spares inside
- * `[oldest row, newest row]` are kept.
+ * and vehicle-wide workshop events / spares dated on or after the oldest row
+ * are kept. Anything newer than the newest reading (e.g. a repair logged after
+ * the last inspection) lands in `result[0]`, above the newest row.
  */
 export function placeMilestones(
   rowDatesNewestFirst: readonly string[],
@@ -407,12 +408,11 @@ export function placeMilestones(
   axleKey: TyreAxleKey
 ): ActivityEntry[][] {
   const slots: ActivityEntry[][] = rowDatesNewestFirst.map(() => [])
-  const newest = rowDatesNewestFirst[0]
   const oldest = rowDatesNewestFirst.at(-1)
-  if (newest === undefined || oldest === undefined) return slots
+  if (oldest === undefined) return slots
 
   for (const entry of entries) {
-    if (!isAxleMilestone(entry, axleKey) || entry.date < oldest || entry.date > newest) continue
+    if (!isAxleMilestone(entry, axleKey) || entry.date < oldest) continue
     const index = rowDatesNewestFirst.findIndex((date) => date <= entry.date)
     slots[index]?.push(entry)
   }

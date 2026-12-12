@@ -1619,7 +1619,7 @@ describe("vehicle context: 30-day history milestones", () => {
     ])
   })
 
-  it("excludes entries outside the displayed range, other axles' resets and swaps", () => {
+  it("places post-inspection events at the top; excludes older entries, other axles' resets and swaps", () => {
     const slots = placeMilestones(
       rows,
       [
@@ -1630,7 +1630,8 @@ describe("vehicle context: 30-day history milestones", () => {
       ],
       "DRIVE_1"
     )
-    expect(slots.flat()).toEqual([])
+    // Logged after the newest reading (30 Nov) → drawn above the newest row.
+    expect(slots.map((slot) => slot.map((item) => item.key))).toEqual([["too-new"], [], [], []])
     expect(placeMilestones([], [entry({ key: "x", kind: "SPARES", date: "2026-11-20" })], "DRIVE_1")).toEqual([])
   })
 
