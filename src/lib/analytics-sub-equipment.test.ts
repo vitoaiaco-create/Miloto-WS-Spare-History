@@ -7,6 +7,7 @@ import {
 } from "./analytics-format"
 import {
   buildCostingsPivot,
+  buildSubEquipmentDonutSlices,
   buildSubEquipmentSummaryRows,
   groupLinesBySubEquipment,
   percentChange,
@@ -17,6 +18,7 @@ import {
   sumUsd,
   summarizeLinesBySubEquipment,
   type DrilldownLine,
+  type SubEquipmentSummaryRow,
 } from "./analytics-sub-equipment"
 import { sparesHistoryHref } from "./spares-history-href"
 
@@ -195,5 +197,72 @@ describe("formatting and links", () => {
     expect(sparesHistoryHref({ fleetNo: "MTL01" })).toBe(
       "/spares-history?fleetNo=MTL01"
     )
+  })
+})
+
+describe("buildSubEquipmentDonutSlices", () => {
+  function summaryRow(subEquipment: string, totalUsd: number): SubEquipmentSummaryRow {
+    return {
+      subEquipment,
+      totalUsd,
+      percentage: 0,
+      unitsAffected: 1,
+      avgPerUnit: totalUsd,
+      lineCount: 1,
+      priorTotalUsd: 0,
+    }
+  }
+
+  it("returns every row as a named slice when there are 8 or fewer", () => {
+    const rows = Array.from({ length: 8 }, (_, index) =>
+      summaryRow(`CAT${index + 1}`, 100 - index * 10)
+    )
+    const slices = buildSubEquipmentDonutSlices(rows)
+
+    expect(slices).toHaveLength(8)
+    expect(slices.some((slice) => slice.isOther)).toBe(false)
+    expect(slices.every((slice) => slice.categoryCount === 1)).toBe(true)
+    expect(slices.map((slice) => slice.subEquipment)).toEqual(
+      rows.map((row) => row.subEquipment)
+    )
+  })
+
+  it("rolls the tail past the top 8 into a cent-exact Other slice", () => {
+    const rows = [
+      ...Array.from({ length: 8 }, (_, index) =>
+        summaryRow(`CAT${index + 1}`, 1000 - index * 100)
+      ),
+      summaryRow("TAIL1", 0.1),
+      summaryRow("TAIL2", 0.2),
+      summaryRow("TAIL3", 0.05),
+    ]
+    const slices = buildSubEquipmentDonutSlices(rows)
+
+    expect(slices).toHaveLength(9)
+    expect(slices.slice(0, 8).every((slice) => !slice.isOther)).toBe(true)
+
+    const other = slices[8]
+    expect(other).toMatchObject({
+      subEquipment: "Other",
+      isOther: true,
+      categoryCount: 3,
+      totalUsd: 0.35,
+    })
+
+    const slicesTotal = sumUsd(slices.map((slice) => slice.totalUsd))
+    expect(slicesTotal).toBe(sumUsd(rows.map((row) => row.totalUsd)))
+    expect(
+      slices.reduce((total, slice) => total + slice.percentage, 0)
+    ).toBeCloseTo(100, 10)
+  })
+
+  it("honours a custom named-slice limit", () => {
+    const rows = [summaryRow("A", 3), summaryRow("B", 2), summaryRow("C", 1)]
+    const slices = buildSubEquipmentDonutSlices(rows, 1)
+    expect(slices.map((slice) => [slice.subEquipment, slice.totalUsd])).toEqual([
+      ["A", 3],
+      ["Other", 3],
+    ])
+    expect(slices[1]?.categoryCount).toBe(2)
   })
 })

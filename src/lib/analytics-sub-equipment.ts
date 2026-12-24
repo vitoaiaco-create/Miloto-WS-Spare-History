@@ -229,3 +229,48 @@ export function buildCostingsPivot(
     grandTotal: sumUsd(rows.map((row) => row.totalUsd)),
   }
 }
+
+export type SubEquipmentDonutSlice = {
+  subEquipment: string
+  totalUsd: number
+  percentage: number
+  isOther: boolean
+  /** Number of raw categories rolled into this slice (1 for named, N for Other). */
+  categoryCount: number
+}
+
+/**
+ * Donut slices for the ranked Sub-Equipment rows: the top `maxNamed`
+ * categories by spend, with any remaining tail folded into one "Other"
+ * slice. Rows are expected ranked by `totalUsd DESC` (as
+ * `buildSubEquipmentSummaryRows` returns them).
+ */
+export function buildSubEquipmentDonutSlices(
+  rows: readonly SubEquipmentSummaryRow[],
+  maxNamed = 8
+): SubEquipmentDonutSlice[] {
+  const limit = Math.max(0, Math.floor(maxNamed))
+  const grandTotal = sumUsd(rows.map((row) => row.totalUsd))
+  const named = rows.slice(0, limit).map((row) => ({
+    subEquipment: row.subEquipment,
+    totalUsd: row.totalUsd,
+    percentage: sharePercentage(row.totalUsd, grandTotal),
+    isOther: false,
+    categoryCount: 1,
+  }))
+
+  if (rows.length <= limit) return named
+
+  const rest = rows.slice(limit)
+  const otherUsd = sumUsd(rest.map((row) => row.totalUsd))
+  return [
+    ...named,
+    {
+      subEquipment: "Other",
+      totalUsd: otherUsd,
+      percentage: sharePercentage(otherUsd, grandTotal),
+      isOther: true,
+      categoryCount: rest.length,
+    },
+  ]
+}

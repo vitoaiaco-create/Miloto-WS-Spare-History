@@ -2,7 +2,16 @@
 
 import { useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  XAxis,
+  YAxis,
+} from "recharts"
 
 import type {
   AnalyticsSparesDrilldownQuery,
@@ -11,6 +20,7 @@ import type {
 import { AnalyticsSparesDrilldownDialog } from "@/components/analytics-spares-drilldown-dialog"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -48,9 +58,11 @@ import {
 } from "@/lib/analytics-format"
 import {
   MONTH_NAMES,
+  buildSubEquipmentDonutSlices,
   percentChange,
   periodLabel,
   type AnalyticsFleetScope,
+  type SubEquipmentDonutSlice,
 } from "@/lib/analytics-sub-equipment"
 import { cn } from "@/lib/utils"
 
@@ -63,6 +75,149 @@ const FLEET_LABELS: Record<SubEquipmentFleet, string> = {
 }
 
 const CHART_LIMIT = 15
+const DONUT_NAMED_SLICES = 8
+const RANKED_TABLE_ID = "ranked-sub-equipment-table"
+
+type ChartMode = "donut" | "bar"
+
+// The theme's --chart-1..5 are grayscale, so the donut uses a validated
+// 8-hue categorical palette (adjacent-pair CVD and normal-vision separation
+// checked in light and dark), stepped per mode via CSS variables. "Other"
+// is a recessive slate so it never reads as a ninth category.
+const DONUT_PALETTE_CLASSNAME = [
+  "[--slice-1:#257de0] dark:[--slice-1:#338ced]",
+  "[--slice-2:#f47230] dark:[--slice-2:#e76624]",
+  "[--slice-3:#00b894] dark:[--slice-3:#00a888]",
+  "[--slice-4:#f2a600] dark:[--slice-4:#d28e05]",
+  "[--slice-5:#ee7fac] dark:[--slice-5:#e24d8b]",
+  "[--slice-6:#008a17] dark:[--slice-6:#0aac23]",
+  "[--slice-7:#6a4ce2] dark:[--slice-7:#9887ef]",
+  "[--slice-8:#ec4647] dark:[--slice-8:#eb6263]",
+  "[--slice-other:#94a3b8] dark:[--slice-other:#64748b]",
+].join(" ")
+
+function sliceColor(slice: SubEquipmentDonutSlice, index: number) {
+  return slice.isOther ? "var(--slice-other)" : `var(--slice-${(index % DONUT_NAMED_SLICES) + 1})`
+}
+
+function sliceLabel(slice: SubEquipmentDonutSlice) {
+  return slice.isOther
+    ? `Other (${slice.categoryCount} ${slice.categoryCount === 1 ? "category" : "categories"})`
+    : slice.subEquipment
+}
+
+function DonutTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean
+  payload?: ReadonlyArray<{ payload?: unknown }>
+}) {
+  const slice = payload?.[0]?.payload as SubEquipmentDonutSlice | undefined
+  if (!active || !slice) return null
+  return (
+    <div className="grid min-w-[10rem] gap-1 rounded-lg border bg-background px-2.5 py-1.5 text-xs shadow-xl">
+      <p className="font-medium text-foreground">{sliceLabel(slice)}</p>
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-muted-foreground">Spend</span>
+        <span className="font-mono font-medium tabular-nums">{formatUsd(slice.totalUsd)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-muted-foreground">Share</span>
+        <span className="font-mono font-medium tabular-nums">{formatPercent(slice.percentage)}</span>
+      </div>
+    </div>
+  )
+}
+
+function SubEquipmentDonut({
+  slices,
+  totalUsd,
+  onSelect,
+}: {
+  slices: SubEquipmentDonutSlice[]
+  totalUsd: number
+  onSelect: (slice: SubEquipmentDonutSlice) => void
+}) {
+  return (
+    <div
+      className={cn(
+        "grid items-center gap-6 lg:grid-cols-[minmax(0,320px)_1fr]",
+        DONUT_PALETTE_CLASSNAME
+      )}
+    >
+      <div className="relative mx-auto aspect-square w-full max-w-[320px]">
+        <ChartContainer config={chartConfig} className="aspect-square w-full">
+          <PieChart>
+            <ChartTooltip content={<DonutTooltip />} />
+            <Pie
+              data={slices}
+              dataKey="totalUsd"
+              nameKey="subEquipment"
+              innerRadius={70}
+              outerRadius={112}
+              paddingAngle={2}
+              stroke="var(--background)"
+              strokeWidth={2}
+              cursor="pointer"
+              isAnimationActive={false}
+              onClick={(_: unknown, index: number) => {
+                const slice = slices[index]
+                if (slice) onSelect(slice)
+              }}
+            >
+              {slices.map((slice, index) => (
+                <Cell
+                  key={slice.isOther ? "__other__" : slice.subEquipment}
+                  fill={sliceColor(slice, index)}
+                />
+              ))}
+            </Pie>
+          </PieChart>
+        </ChartContainer>
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+          <span className="font-mono text-2xl font-semibold tabular-nums">
+            {formatCompactUsd(totalUsd)}
+          </span>
+          <span className="text-xs text-muted-foreground">Total Spend</span>
+        </div>
+      </div>
+
+      <ul className="flex flex-col gap-1" aria-label="Sub-Equipment share legend">
+        {slices.map((slice, index) => (
+          <li key={slice.isOther ? "__other__" : slice.subEquipment}>
+            <button
+              type="button"
+              onClick={() => onSelect(slice)}
+              className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+            >
+              <span
+                aria-hidden
+                className="size-3 shrink-0 rounded-sm"
+                style={{ backgroundColor: sliceColor(slice, index) }}
+              />
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  slice.isOther ? "text-muted-foreground" : "font-medium"
+                )}
+                title={sliceLabel(slice)}
+              >
+                {sliceLabel(slice)}
+              </span>
+              <span className="w-14 text-right font-mono text-xs text-muted-foreground tabular-nums">
+                {formatPercent(slice.percentage)}
+              </span>
+              <span className="w-28 text-right font-mono tabular-nums">
+                {formatUsd(slice.totalUsd)}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 const YEAR_SPAN = 6
 
 const chartConfig = {
@@ -146,7 +301,12 @@ export function SubEquipmentInsights({
   const label = periodLabel(year, month)
   const priorLabel = month === undefined ? `${year - 1}` : "prior month"
   const totalChange = percentChange(summary.totalUsd, summary.priorPeriodTotalUsd)
+  const [chartMode, setChartMode] = useState<ChartMode>("donut")
   const chartRows = summary.rows.slice(0, CHART_LIMIT)
+  const donutSlices = buildSubEquipmentDonutSlices(
+    summary.rows,
+    DONUT_NAMED_SLICES
+  )
   const lineCount = summary.rows.reduce((total, row) => total + row.lineCount, 0)
 
   function goTo(next: { fleet?: SubEquipmentFleet; year?: number; month?: number | undefined }) {
@@ -165,6 +325,18 @@ export function SubEquipmentInsights({
       subEquipment,
       query: { year, month, fleetType, subEquipment },
     })
+  }
+
+  // "Other" has no single Sub-Equipment to drill into, so it jumps to the
+  // full ranked table instead.
+  function selectSlice(slice: SubEquipmentDonutSlice) {
+    if (slice.isOther) {
+      document
+        .getElementById(RANKED_TABLE_ID)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" })
+      return
+    }
+    openDrilldown(slice.subEquipment)
   }
 
   return (
@@ -266,17 +438,42 @@ export function SubEquipmentInsights({
 
       <Card>
         <CardHeader>
-          <CardTitle>Sub-Equipment Pareto — Top {CHART_LIMIT}</CardTitle>
+          <CardTitle>
+            {chartMode === "donut"
+              ? `Sub-Equipment Share — Top ${DONUT_NAMED_SLICES} + Other`
+              : `Sub-Equipment Pareto — Top ${CHART_LIMIT}`}
+          </CardTitle>
           <CardDescription>
-            {FLEET_LABELS[fleet]} · {label} · spend by ERP Sub-Equipment. Click a
-            bar to see every Spares History line behind it.
+            {FLEET_LABELS[fleet]} · {label} · spend by ERP Sub-Equipment.{" "}
+            {chartMode === "donut"
+              ? "Click a slice or legend row to see its Spares History lines; “Other” jumps to the full ranked table."
+              : "Click a bar to see every Spares History line behind it."}
           </CardDescription>
+          <CardAction>
+            <Tabs
+              value={chartMode}
+              onValueChange={(value) => {
+                if (value === "donut" || value === "bar") setChartMode(value)
+              }}
+            >
+              <TabsList aria-label="Chart type">
+                <TabsTrigger value="donut">Donut</TabsTrigger>
+                <TabsTrigger value="bar">Bar</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </CardAction>
         </CardHeader>
         <CardContent>
           {chartRows.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">
               No Sub-Equipment spend recorded for this period.
             </p>
+          ) : chartMode === "donut" ? (
+            <SubEquipmentDonut
+              slices={donutSlices}
+              totalUsd={summary.totalUsd}
+              onSelect={selectSlice}
+            />
           ) : (
             <ChartContainer
               config={chartConfig}
@@ -347,7 +544,7 @@ export function SubEquipmentInsights({
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id={RANKED_TABLE_ID} className="scroll-mt-6">
         <CardHeader>
           <CardTitle>Ranked Sub-Equipment Spend</CardTitle>
           <CardDescription>
