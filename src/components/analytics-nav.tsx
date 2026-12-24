@@ -1,27 +1,55 @@
 "use client"
 
 import Link from "next/link"
-import { useSelectedLayoutSegments } from "next/navigation"
-import { MenuIcon } from "lucide-react"
+import { useSearchParams, useSelectedLayoutSegments } from "next/navigation"
 
-import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 
-const LOCATION_BY_SEGMENT: Record<string, string> = {
-  financials: "Costings / Fleet Financials",
-  operations: "Operational Health",
-  compliance: "Compliance & Audit",
-  "cross-module": "Cross-Module",
-  settings: "Settings (Fleet KM)",
+type NavTab = {
+  id: string
+  label: string
+  href: string
+  // Costings views share `year` / `month` / `fleet`, so switching between
+  // them keeps the selected period and fleet.
+  keepsPeriod?: boolean
+  adminOnly?: boolean
+}
+
+const NAV_TABS: readonly NavTab[] = [
+  { id: "financials", label: "Financials", href: "/analytics/financials" },
+  {
+    id: "sub-equipment",
+    label: "Sub-Equipment",
+    href: "/analytics/sub-equipment",
+    keepsPeriod: true,
+  },
+  {
+    id: "assets",
+    label: "Asset Comparison",
+    href: "/analytics/assets",
+    keepsPeriod: true,
+  },
+  {
+    id: "table",
+    label: "Master Costings",
+    href: "/analytics/assets/table",
+    keepsPeriod: true,
+  },
+  {
+    id: "event-compliance",
+    label: "Event Compliance",
+    href: "/analytics/event-compliance",
+    adminOnly: true,
+  },
+  { id: "settings", label: "Settings", href: "/analytics/settings" },
+]
+
+const PERIOD_PARAMS = ["year", "month", "fleet"] as const
+
+function activeTabId(segments: string[]) {
+  const [section, child] = segments
+  if (section === "assets") return child === "table" ? "table" : "assets"
+  return section ?? "financials"
 }
 
 export function AnalyticsNav({
@@ -32,106 +60,50 @@ export function AnalyticsNav({
   isAdmin?: boolean
 }) {
   const segments = useSelectedLayoutSegments()
-  const section = segments[0]
-  const isMasterTable = section === "assets" && segments[1] === "table"
-  const isAssetCharts = section === "assets" && !isMasterTable
-  const currentLocation = isMasterTable
-    ? "Costings / Master Costings Table"
-    : isAssetCharts
-      ? "Costings / Asset Comparison Charts"
-      : ((section && LOCATION_BY_SEGMENT[section]) ??
-        "Costings / Fleet Financials")
+  const searchParams = useSearchParams()
+  const activeId = activeTabId(segments)
+  const activeTab = NAV_TABS.find((tab) => tab.id === activeId)
+
+  const periodQuery = (() => {
+    if (!activeTab?.keepsPeriod) return ""
+    const params = new URLSearchParams()
+    for (const key of PERIOD_PARAMS) {
+      const value = searchParams.get(key)
+      if (value) params.set(key, value)
+    }
+    const query = params.toString()
+    return query ? `?${query}` : ""
+  })()
 
   return (
     <nav
       aria-label="Analytics sections"
       className={cn(
-        "flex h-12 w-full items-center justify-between gap-3 rounded-lg border bg-background px-3",
+        "w-full overflow-x-auto rounded-lg border bg-background",
         className
       )}
     >
-      <p className="min-w-0 truncate text-sm font-medium text-foreground">
-        {currentLocation}
-      </p>
-
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              aria-label="Open analytics navigation"
-            />
-          }
-        >
-          <MenuIcon />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-56">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>COSTINGS</DropdownMenuLabel>
-            <DropdownMenuItem
-              nativeButton={false}
-              render={<Link href="/analytics/financials" />}
-              aria-current={section === "financials" ? "page" : undefined}
-            >
-              Fleet Financials
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              nativeButton={false}
-              render={<Link href="/analytics/assets" />}
-              aria-current={isAssetCharts ? "page" : undefined}
-            >
-              Asset Comparison Charts
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              nativeButton={false}
-              render={<Link href="/analytics/assets/table" />}
-              aria-current={isMasterTable ? "page" : undefined}
-            >
-              Master Costings Table
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            nativeButton={false}
-            render={<Link href="/analytics/operations" />}
-            aria-current={section === "operations" ? "page" : undefined}
-          >
-            Operational Health
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            nativeButton={false}
-            render={<Link href="/analytics/compliance" />}
-            aria-current={section === "compliance" ? "page" : undefined}
-          >
-            Compliance & Audit (Coming Soon)
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            nativeButton={false}
-            render={<Link href="/analytics/cross-module" />}
-            aria-current={section === "cross-module" ? "page" : undefined}
-          >
-            Cross-Module (Coming Soon)
-          </DropdownMenuItem>
-          {isAdmin ? (
-            <DropdownMenuItem
-              nativeButton={false}
-              render={<Link href="/analytics/event-compliance" />}
-            >
-              Event Compliance
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            nativeButton={false}
-            render={<Link href="/analytics/settings" />}
-            aria-current={section === "settings" ? "page" : undefined}
-          >
-            Settings (Fleet KM)
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <ul className="flex min-w-max items-center gap-1 p-1">
+        {NAV_TABS.filter((tab) => !tab.adminOnly || isAdmin).map((tab) => {
+          const isActive = tab.id === activeId
+          return (
+            <li key={tab.id}>
+              <Link
+                href={tab.keepsPeriod ? `${tab.href}${periodQuery}` : tab.href}
+                aria-current={isActive ? "page" : undefined}
+                className={cn(
+                  "inline-flex h-9 items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors",
+                  isActive
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
+              >
+                {tab.label}
+              </Link>
+            </li>
+          )
+        })}
+      </ul>
     </nav>
   )
 }

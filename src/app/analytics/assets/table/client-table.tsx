@@ -11,18 +11,22 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table"
-import { ArrowUpDown } from "lucide-react"
+import { ArrowUpDown, FileSpreadsheet, Loader2 } from "lucide-react"
 import Link from "next/link"
 
-import type {
-  FleetAssetCosting,
-  FleetAssetCostings,
+import {
+  getAnalyticsSparesDrilldown,
+  type AnalyticsSparesDrilldownQuery,
+  type FleetAssetCosting,
+  type FleetAssetCostings,
 } from "@/actions/analytics"
+import { AnalyticsSparesDrilldownDialog } from "@/components/analytics-spares-drilldown-dialog"
 import { MasterCostingsControls } from "@/components/master-costings-controls"
 import { Button } from "@/components/ui/button"
 import { ExportMenu } from "@/components/ui/export-menu"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -42,8 +46,7 @@ import {
   masterCostingsCategoryColumns,
   type AssetComparisonFleet,
 } from "@/lib/asset-comparison"
-import { sparesHistoryHref } from "@/lib/spares-history-href"
-import { normalizeSubEquipment } from "@/lib/spreadsheet"
+import { periodLabel } from "@/lib/analytics-sub-equipment"
 
 const masterCostingsTableFeatures = tableFeatures({
   rowSortingFeature,
@@ -92,8 +95,14 @@ const stickyNumericHeaderClassName =
 const stickyCategoryHeaderClassName =
   "sticky top-0 z-20 min-w-[7.5rem] bg-card text-right shadow-[0_2px_5px_-2px_rgba(0,0,0,0.1)]"
 
+type DrilldownTarget = { fleetId: string; subEquipment?: string }
+
+const drilldownCellClassName =
+  "cursor-pointer font-medium text-blue-600 hover:underline dark:text-blue-400"
+
 function createMasterCostingsColumns(
-  categories: string[]
+  categories: string[],
+  onDrilldown: (target: DrilldownTarget) => void
 ): ColumnDef<MasterCostingsTableFeatures, MasterCostingRow>[] {
   return [
     columnHelper.accessor("assetId", {
@@ -126,7 +135,20 @@ function createMasterCostingsColumns(
           </Button>
         )
       },
-      cell: ({ getValue }) => formatSpend(getValue()),
+      cell: ({ getValue, row }) => {
+        const formatted = formatSpend(getValue())
+        if (formatted === "—") return formatted
+
+        return (
+          <button
+            type="button"
+            className={drilldownCellClassName}
+            onClick={() => onDrilldown({ fleetId: row.original.assetId })}
+          >
+            {formatted}
+          </button>
+        )
+      },
       meta: {
         headerClassName: stickyNumericHeaderClassName,
         cellClassName: "text-right font-mono tabular-nums",
@@ -146,7 +168,7 @@ function createMasterCostingsColumns(
                 column.toggleSorting(column.getIsSorted() === "asc")
               }
             >
-              {normalizeSubEquipment(category)}{" "}
+              {category}{" "}
               <ArrowUpDown className="ml-2 h-4 w-4" />
             </Button>
           )
@@ -156,15 +178,18 @@ function createMasterCostingsColumns(
           if (formatted === "—") return formatted
 
           return (
-            <Link
-              href={sparesHistoryHref({
-                fleetNo: row.original.assetId,
-                subEquipment: normalizeSubEquipment(category),
-              })}
-              className="hover:underline text-blue-600 dark:text-blue-400 font-medium cursor-pointer"
+            <button
+              type="button"
+              className={drilldownCellClassName}
+              onClick={() =>
+                onDrilldown({
+                  fleetId: row.original.assetId,
+                  subEquipment: category,
+                })
+              }
             >
               {formatted}
-            </Link>
+            </button>
           )
         },
         meta: {
@@ -222,10 +247,52 @@ export function ClientTable({
     () => masterCostingsCategoryColumns(assets),
     [assets]
   )
+  const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null)
+  const [isExporting, setIsExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
   const columns = useMemo(
-    () => createMasterCostingsColumns(categories),
+    () => createMasterCostingsColumns(categories, setDrilldown),
     [categories]
   )
+  const fleetType = fleet === "trailers" ? "towed" : "motive"
+  const fleetLabel = fleet === "trailers" ? "Trailers" : "Trucks"
+  const selectedPeriodLabel = periodLabel(year, month)
+  const drilldownQuery: AnalyticsSparesDrilldownQuery | null = drilldown
+    ? {
+        year,
+        month,
+        fleetType,
+        fleetId: drilldown.fleetId,
+        subEquipment: drilldown.subEquipment,
+      }
+    : null
+
+  // Tab 1 pivots every asset (not just the search matches) so it reconciles
+  // with Tab 2, which carries every underlying spares line for the period.
+  async function downloadExcel() {
+    setIsExporting(true)
+    setExportError(null)
+    try {
+      const [{ downloadMasterCostingsWorkbook }, drilldownData] =
+        await Promise.all([
+          import("@/lib/analytics-export"),
+          getAnalyticsSparesDrilldown({ year, month, fleetType }),
+        ])
+      await downloadMasterCostingsWorkbook({
+        fleetLabel,
+        periodLabel: selectedPeriodLabel,
+        categories,
+        assets,
+        lines: drilldownData.rows,
+      })
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : "Failed to build the workbook."
+      )
+    } finally {
+      setIsExporting(false)
+    }
+  }
   const filteredAssets = useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (!needle) return assets
@@ -291,11 +358,29 @@ export function ClientTable({
         <CardHeader>
           <CardTitle>Master Costings Table</CardTitle>
           <CardDescription>
-            Fleet maintenance spend by asset and sub-equipment for the selected
-            timeframe.
+            {fleetLabel} · {selectedPeriodLabel} · maintenance spend by asset
+            and ERP Sub-Equipment. Click any amount to see the spares lines
+            behind it.
           </CardDescription>
+          <CardAction>
+            <Button
+              variant="outline"
+              onClick={downloadExcel}
+              disabled={isExporting || assets.length === 0}
+            >
+              {isExporting ? (
+                <Loader2 data-icon="inline-start" className="animate-spin" />
+              ) : (
+                <FileSpreadsheet data-icon="inline-start" />
+              )}
+              Download Excel (.xlsx)
+            </Button>
+          </CardAction>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-2">
+          {exportError ? (
+            <p className="text-sm text-destructive">{exportError}</p>
+          ) : null}
           <div ref={tableRef} className="relative">
             <ExportMenu
               className="absolute top-2 right-2 z-40"
@@ -369,6 +454,18 @@ export function ClientTable({
           </div>
         </CardContent>
       </Card>
+
+      <AnalyticsSparesDrilldownDialog
+        title={
+          drilldown
+            ? `${drilldown.fleetId}${drilldown.subEquipment ? ` · ${drilldown.subEquipment}` : ""} — Spares Lines`
+            : ""
+        }
+        subtitle={`${fleetLabel} · ${selectedPeriodLabel}`}
+        queryParams={drilldownQuery}
+        open={drilldown !== null}
+        onClose={() => setDrilldown(null)}
+      />
     </div>
   )
 }

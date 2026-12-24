@@ -94,30 +94,46 @@ export function isStandardSubEquipment(
   return (STANDARD_SUB_EQUIPMENT as readonly string[]).includes(value)
 }
 
+// Sub-Equipment keys are raw ERP values (trimmed, verbatim), so the standard
+// fleet categories are matched case-insensitively for ordering only. Only
+// categories that actually carry spend become columns: standard ones first
+// in fleet order, then the rest by total spend.
+export function orderSubEquipmentCategories(
+  totals: ReadonlyMap<string, number>
+): string[] {
+  const standardRank = new Map<string, number>(
+    STANDARD_SUB_EQUIPMENT.map((category, index) => [category, index])
+  )
+  const rankOf = (category: string) =>
+    standardRank.get(category.trim().toUpperCase())
+
+  return [...totals.keys()].sort((left, right) => {
+    const leftRank = rankOf(left)
+    const rightRank = rankOf(right)
+    if (leftRank !== undefined && rightRank !== undefined) {
+      return leftRank - rightRank || left.localeCompare(right)
+    }
+    if (leftRank !== undefined) return -1
+    if (rightRank !== undefined) return 1
+    return (
+      (totals.get(right) ?? 0) - (totals.get(left) ?? 0) ||
+      left.localeCompare(right)
+    )
+  })
+}
+
 export function masterCostingsCategoryColumns(
   assets: FleetAssetCosting[]
 ): string[] {
-  const extraTotals = new Map<string, number>()
+  const totals = new Map<string, number>()
 
   for (const asset of assets) {
     for (const [category, totalUsd] of Object.entries(asset.subEquipmentSpend)) {
-      if (!isStandardSubEquipment(category)) {
-        extraTotals.set(
-          category,
-          (extraTotals.get(category) ?? 0) + totalUsd
-        )
-      }
+      totals.set(category, (totals.get(category) ?? 0) + totalUsd)
     }
   }
 
-  const extras = [...extraTotals.entries()]
-    .sort(
-      (left, right) =>
-        right[1] - left[1] || left[0].localeCompare(right[0])
-    )
-    .map(([category]) => category)
-
-  return [...STANDARD_SUB_EQUIPMENT, ...extras]
+  return orderSubEquipmentCategories(totals)
 }
 
 export function assetComparisonSearchString({

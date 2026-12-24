@@ -1,10 +1,7 @@
 import { auth } from "@clerk/nextjs/server"
 import { redirect } from "next/navigation"
 
-import {
-  getActiveAssets,
-  getAssetSubEquipmentCostings,
-} from "@/actions/analytics"
+import { getActiveAssets, getAssetCostReportData } from "@/actions/analytics"
 import { AssetAnalyticsControls } from "@/components/asset-analytics-controls"
 import { AssetCostingsTable } from "@/components/asset-costings-table"
 import {
@@ -83,9 +80,9 @@ export default async function AnalyticsAssetPage({
   const month = toSelectedMonth(resolvedSearchParams.month)
   const assets = await getActiveAssets(year)
   const costingAssetId = resolveCostingAssetId(assetId, assets)
-  const costings = costingAssetId
-    ? await getAssetSubEquipmentCostings(costingAssetId, year, month)
-    : []
+  const report = costingAssetId
+    ? await getAssetCostReportData(costingAssetId, year, month)
+    : null
 
   return (
     <div className="flex flex-col gap-6">
@@ -96,7 +93,7 @@ export default async function AnalyticsAssetPage({
         month={month}
       />
 
-      {costings.length === 0 ? (
+      {!report || report.summary.length === 0 ? (
         <Card>
           <CardHeader>
             <CardTitle>Sub Equipment Costings</CardTitle>
@@ -108,7 +105,7 @@ export default async function AnalyticsAssetPage({
           </CardContent>
         </Card>
       ) : (
-        <AssetCostingsTable costings={costings} />
+        <AssetCostingsTable report={report} />
       )}
     </div>
   )

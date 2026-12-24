@@ -5,12 +5,12 @@ import {
   and,
   asc,
   between,
+  count,
   desc,
   eq,
   gte,
-  isNotNull,
+  inArray,
   lt,
-  ne,
   not,
   sql,
   sum,
@@ -25,6 +25,21 @@ import {
   mechanicalSparesTable,
   monthlyFleetKmTable,
 } from "@/db/schema"
+import {
+  buildSubEquipmentSummaryRows,
+  groupLinesBySubEquipment,
+  periodLabel,
+  priorPeriod,
+  roundUsd,
+  sharePercentage,
+  sortDrilldownLines,
+  sumUsd,
+  summarizeLinesBySubEquipment,
+  type AnalyticsFleetScope,
+  type DrilldownLine,
+  type SubEquipmentSpendRow,
+  type SubEquipmentSummaryRow,
+} from "@/lib/analytics-sub-equipment"
 import { trailerIdentityFilter } from "@/lib/fleet-identity"
 import { toCanonicalFleetNumber } from "@/lib/spreadsheet"
 
@@ -528,20 +543,30 @@ export async function getActiveAssets(year: number): Promise<ActiveAsset[]> {
   }))
 }
 
+const yearSchema = z
+  .number({ error: "Year is required" })
+  .int()
+  .min(2000)
+  .max(2100)
+
+const optionalMonthSchema = z
+  .number()
+  .int()
+  .min(1, "Month must be between 1 and 12")
+  .max(12, "Month must be between 1 and 12")
+  .optional()
+
+const assetIdSchema = z
+  .string({ error: "Asset is required" })
+  .trim()
+  .min(1, "Asset is required")
+  .regex(/^\d+$/, "Asset id must be a number")
+  .transform((value) => Number(value))
+
 const getAssetSubEquipmentCostingsSchema = z.object({
-  assetId: z
-    .string({ error: "Asset is required" })
-    .trim()
-    .min(1, "Asset is required")
-    .regex(/^\d+$/, "Asset id must be a number")
-    .transform((value) => Number(value)),
-  year: z.number({ error: "Year is required" }).int().min(2000).max(2100),
-  month: z
-    .number()
-    .int()
-    .min(1, "Month must be between 1 and 12")
-    .max(12, "Month must be between 1 and 12")
-    .optional(),
+  assetId: assetIdSchema,
+  year: yearSchema,
+  month: optionalMonthSchema,
 })
 
 export type AssetSubEquipmentCosting = {
@@ -550,18 +575,17 @@ export type AssetSubEquipmentCosting = {
   percentage: number
 }
 
-// Sub Equipment is ingested into `tier1` (see `src/lib/validations.ts`).
-// Overhauled engine/diff labels vary in the source file, so the CASE
-// folds those raw strings into the standard fleet categories before
-// grouping spend.
-function normalizedSubEquipmentExpr() {
-  return sql<string>`
-    CASE
-      WHEN UPPER(${mechanicalSparesTable.tier1}) LIKE '%OVERHAULED%ENGINE%' THEN 'ENGINE'
-      WHEN UPPER(${mechanicalSparesTable.tier1}) LIKE '%OVERHAULED%DIFF%' THEN 'DIFFS'
-      ELSE UPPER(${mechanicalSparesTable.tier1})
-    END
-  `
+// Workshop Analytics groups spend by the raw ERP "Sub Equipment" column
+// (`mechanical_spares.sub_equipment`), trimmed but otherwise verbatim —
+// the same value Spares History filters on — so every Sub-Equipment figure
+// reconciles cent-for-cent with Spares History. The Master Dictionary
+// taxonomy columns are deliberately never read here.
+function subEquipmentKeyExpr() {
+  return sql<string>`btrim(${mechanicalSparesTable.subEquipment})`
+}
+
+function hasSubEquipmentFilter() {
+  return sql`coalesce(btrim(${mechanicalSparesTable.subEquipment}), '') <> ''`
 }
 
 function spendDateFilter(year: number, month?: number) {
@@ -580,6 +604,12 @@ function spendDateFilter(year: number, month?: number) {
   )
 }
 
+function combineFilters(filters: (SQL | undefined)[]): SQL {
+  const combined = and(...filters)
+  if (!combined) throw new Error("Spend filter is required")
+  return combined
+}
+
 export async function getAssetSubEquipmentCostings(
   assetId: string,
   year: number,
@@ -592,54 +622,43 @@ export async function getAssetSubEquipmentCostings(
     year,
     month,
   })
-  const normalizedSubEquipment = normalizedSubEquipmentExpr()
+  const subEquipmentKey = subEquipmentKeyExpr()
 
   const rows = await db
     .select({
-      subEquipment: normalizedSubEquipment.mapWith(String),
+      subEquipment: subEquipmentKey.mapWith(String),
       totalUsd: sum(mechanicalSparesTable.amountUsd),
     })
     .from(mechanicalSparesTable)
     .where(
-      and(
+      combineFilters([
         eq(mechanicalSparesTable.assetId, data.assetId),
         spendDateFilter(data.year, data.month),
-        isNotNull(mechanicalSparesTable.tier1),
-        ne(mechanicalSparesTable.tier1, ""),
-        sql`btrim(${mechanicalSparesTable.tier1}) <> ''`
-      )
+        hasSubEquipmentFilter(),
+      ])
     )
-    .groupBy(normalizedSubEquipment)
-    .having(sql`btrim(${normalizedSubEquipment}) <> ''`)
+    .groupBy(subEquipmentKey)
     .orderBy(desc(sum(mechanicalSparesTable.amountUsd)))
 
   const costings = rows.flatMap((row) => {
-    const subEquipment = (row.subEquipment ?? "").trim()
+    const subEquipment = row.subEquipment ?? ""
     if (!subEquipment) return []
 
     return [{ subEquipment, totalUsd: toNumber(row.totalUsd) }]
   })
 
-  const grandTotal = costings.reduce(
-    (total, row) => total + row.totalUsd,
-    0
-  )
+  const grandTotal = sumUsd(costings.map((row) => row.totalUsd))
 
   return costings.map((row) => ({
     ...row,
-    percentage: grandTotal > 0 ? (row.totalUsd / grandTotal) * 100 : 0,
+    percentage: sharePercentage(row.totalUsd, grandTotal),
   }))
 }
 
 const getFleetAssetCostingsSchema = z.object({
-  year: z.number({ error: "Year is required" }).int().min(2000).max(2100),
+  year: yearSchema,
   fleetType: z.enum(["Motive", "Towed"]),
-  month: z
-    .number()
-    .int()
-    .min(1, "Month must be between 1 and 12")
-    .max(12, "Month must be between 1 and 12")
-    .optional(),
+  month: optionalMonthSchema,
 })
 
 type GetFleetAssetCostingsInput = z.infer<typeof getFleetAssetCostingsSchema>
@@ -667,7 +686,7 @@ function meanSpendPerAsset(totalUsd: number, assetCount: number) {
 }
 
 // Per-asset spend vs fleet baselines for Workshop Analytics. USD is grouped
-// by canonical Miloto No and normalized Sub Equipment. Active-asset count
+// by canonical Miloto No and raw ERP Sub Equipment. Active-asset count
 // is year-scoped (same definition as `getActiveAssets`) even when spend is
 // limited to a month, so monthly baselines stay fleet-wide means per asset
 // rather than means among assets that happened to have work that month.
@@ -688,31 +707,21 @@ export async function getFleetAssetCostings(
       month,
     })
     const identityFilter = costingFleetTypeFilter(parsed.fleetType)
-    const dateFilter = spendDateFilter(parsed.year, parsed.month)
-    const yearFilter = spendDateFilter(parsed.year)
-    const normalizedSubEquipment = normalizedSubEquipmentExpr()
-    const spendWhere = identityFilter
-      ? and(
-          dateFilter,
-          identityFilter,
-          isNotNull(mechanicalSparesTable.tier1),
-          ne(mechanicalSparesTable.tier1, ""),
-          sql`btrim(${mechanicalSparesTable.tier1}) <> ''`
-        )
-      : and(
-          dateFilter,
-          isNotNull(mechanicalSparesTable.tier1),
-          ne(mechanicalSparesTable.tier1, ""),
-          sql`btrim(${mechanicalSparesTable.tier1}) <> ''`
-        )
-    const activeWhere = identityFilter
-      ? and(yearFilter, identityFilter)
-      : yearFilter
+    const subEquipmentKey = subEquipmentKeyExpr()
+    const spendWhere = combineFilters([
+      spendDateFilter(parsed.year, parsed.month),
+      identityFilter,
+      hasSubEquipmentFilter(),
+    ])
+    const activeWhere = combineFilters([
+      spendDateFilter(parsed.year),
+      identityFilter,
+    ])
 
     const spendRows = await db
       .select({
         assetName: assetsTable.assetName,
-        subEquipment: normalizedSubEquipment.mapWith(String),
+        subEquipment: subEquipmentKey.mapWith(String),
         totalUsd: sum(mechanicalSparesTable.amountUsd),
       })
       .from(mechanicalSparesTable)
@@ -721,8 +730,7 @@ export async function getFleetAssetCostings(
         eq(mechanicalSparesTable.assetId, assetsTable.id)
       )
       .where(spendWhere)
-      .groupBy(assetsTable.assetName, normalizedSubEquipment)
-      .having(sql`btrim(${normalizedSubEquipment}) <> ''`)
+      .groupBy(assetsTable.assetName, subEquipmentKey)
       .orderBy(asc(assetsTable.assetName))
 
     const countRows = await db
@@ -742,7 +750,7 @@ export async function getFleetAssetCostings(
     const categoryTotals = new Map<string, number>()
 
     for (const row of spendRows) {
-      const subEquipment = (row.subEquipment ?? "").trim()
+      const subEquipment = row.subEquipment ?? ""
       if (!subEquipment) continue
 
       const assetId = toCanonicalFleetNumber(row.assetName)
@@ -750,9 +758,10 @@ export async function getFleetAssetCostings(
       const existing = byAsset.get(assetId)
 
       if (existing) {
-        existing.totalUsd += totalUsd
-        existing.subEquipmentSpend[subEquipment] =
+        existing.totalUsd = roundUsd(existing.totalUsd + totalUsd)
+        existing.subEquipmentSpend[subEquipment] = roundUsd(
           (existing.subEquipmentSpend[subEquipment] ?? 0) + totalUsd
+        )
       } else {
         byAsset.set(assetId, {
           assetId,
@@ -763,15 +772,12 @@ export async function getFleetAssetCostings(
 
       categoryTotals.set(
         subEquipment,
-        (categoryTotals.get(subEquipment) ?? 0) + totalUsd
+        roundUsd((categoryTotals.get(subEquipment) ?? 0) + totalUsd)
       )
     }
 
     const assets = [...byAsset.values()]
-    const fleetTotalUsd = assets.reduce(
-      (total, asset) => total + asset.totalUsd,
-      0
-    )
+    const fleetTotalUsd = sumUsd(assets.map((asset) => asset.totalUsd))
     const activeAssetCount = countRows[0]?.assetCount ?? 0
     const subEquipmentAverages: Record<string, number> = {}
 
@@ -792,5 +798,266 @@ export async function getFleetAssetCostings(
   } catch (error) {
     console.error("Failed to fetch fleet asset costings:", error)
     return []
+  }
+}
+
+const fleetScopeSchema = z.enum(["combined", "motive", "towed"])
+
+const getSubEquipmentSummarySchema = z.object({
+  year: yearSchema,
+  month: optionalMonthSchema,
+  fleetType: fleetScopeSchema,
+})
+
+export type SubEquipmentSummary = {
+  totalUsd: number
+  priorPeriodTotalUsd: number
+  activeUnits: number
+  avgPerUnit: number
+  topSubEquipment: string | null
+  rows: SubEquipmentSummaryRow[]
+}
+
+// Raw ERP Sub-Equipment ranking for the Sub-Equipment Insights page. Units
+// are canonical Miloto Nos (several asset rows can share one), counted only
+// when they have Sub-Equipment-tagged spend in the period.
+export async function getSubEquipmentSummary(input: {
+  year: number
+  month?: number
+  fleetType: AnalyticsFleetScope
+}): Promise<SubEquipmentSummary> {
+  await requireWorkshopAnalyticsAccess()
+
+  const data = getSubEquipmentSummarySchema.parse(input)
+  const identityFilter = fleetTypeFilter(data.fleetType)
+  const prior = priorPeriod(data.year, data.month)
+  const subEquipmentKey = subEquipmentKeyExpr()
+
+  const [spendRows, priorRows] = await Promise.all([
+    db
+      .select({
+        subEquipment: subEquipmentKey.mapWith(String),
+        assetName: assetsTable.assetName,
+        totalUsd: sum(mechanicalSparesTable.amountUsd),
+        lineCount: count(),
+      })
+      .from(mechanicalSparesTable)
+      .innerJoin(
+        assetsTable,
+        eq(mechanicalSparesTable.assetId, assetsTable.id)
+      )
+      .where(
+        combineFilters([
+          spendDateFilter(data.year, data.month),
+          identityFilter,
+          hasSubEquipmentFilter(),
+        ])
+      )
+      .groupBy(subEquipmentKey, assetsTable.assetName),
+    db
+      .select({
+        subEquipment: subEquipmentKey.mapWith(String),
+        totalUsd: sum(mechanicalSparesTable.amountUsd),
+      })
+      .from(mechanicalSparesTable)
+      .innerJoin(
+        assetsTable,
+        eq(mechanicalSparesTable.assetId, assetsTable.id)
+      )
+      .where(
+        combineFilters([
+          spendDateFilter(prior.year, prior.month),
+          identityFilter,
+          hasSubEquipmentFilter(),
+        ])
+      )
+      .groupBy(subEquipmentKey),
+  ])
+
+  const spend: SubEquipmentSpendRow[] = spendRows.flatMap((row) => {
+    if (!row.subEquipment) return []
+    return [
+      {
+        subEquipment: row.subEquipment,
+        fleetId: toCanonicalFleetNumber(row.assetName),
+        totalUsd: toNumber(row.totalUsd),
+        lineCount: row.lineCount,
+      },
+    ]
+  })
+
+  const priorTotals = new Map<string, number>()
+  for (const row of priorRows) {
+    if (!row.subEquipment) continue
+    priorTotals.set(row.subEquipment, toNumber(row.totalUsd))
+  }
+
+  const rows = buildSubEquipmentSummaryRows(spend, priorTotals)
+  const totalUsd = sumUsd(rows.map((row) => row.totalUsd))
+  const activeUnits = new Set(spend.map((row) => row.fleetId)).size
+
+  return {
+    totalUsd,
+    priorPeriodTotalUsd: sumUsd(priorTotals.values()),
+    activeUnits,
+    avgPerUnit: activeUnits > 0 ? totalUsd / activeUnits : 0,
+    topSubEquipment: rows[0]?.subEquipment ?? null,
+    rows,
+  }
+}
+
+const getAnalyticsSparesDrilldownSchema = z.object({
+  year: yearSchema,
+  month: optionalMonthSchema,
+  fleetType: fleetScopeSchema.optional(),
+  fleetId: z.string().trim().min(1).optional(),
+  subEquipment: z.string().trim().min(1).optional(),
+})
+
+export type AnalyticsSparesDrilldownQuery = z.input<
+  typeof getAnalyticsSparesDrilldownSchema
+>
+
+export type AnalyticsSparesDrilldown = {
+  totalUsd: number
+  rows: DrilldownLine[]
+}
+
+// Every asset row whose name resolves to the given canonical Miloto No
+// (matching how `getFleetAssetCostings` folds asset names together).
+async function assetIdsForFleetId(fleetId: string) {
+  const canonical = toCanonicalFleetNumber(fleetId)
+  const assets = await db
+    .select({ id: assetsTable.id, assetName: assetsTable.assetName })
+    .from(assetsTable)
+
+  return assets
+    .filter((asset) => toCanonicalFleetNumber(asset.assetName) === canonical)
+    .map((asset) => asset.id)
+}
+
+async function querySparesLines(filters: (SQL | undefined)[]) {
+  const rows = await db
+    .select({
+      id: mechanicalSparesTable.id,
+      outwardDate: mechanicalSparesTable.outwardDate,
+      jobCardNo: mechanicalSparesTable.jobCardNo,
+      assetName: assetsTable.assetName,
+      subEquipment: subEquipmentKeyExpr().mapWith(String),
+      materialName: mechanicalSparesTable.materialName,
+      partNumber: mechanicalSparesTable.partNumber,
+      quantity: mechanicalSparesTable.quantity,
+      priceUsd: mechanicalSparesTable.priceUsd,
+      amountUsd: mechanicalSparesTable.amountUsd,
+    })
+    .from(mechanicalSparesTable)
+    .innerJoin(
+      assetsTable,
+      eq(mechanicalSparesTable.assetId, assetsTable.id)
+    )
+    .where(combineFilters([...filters, hasSubEquipmentFilter()]))
+    .orderBy(
+      desc(mechanicalSparesTable.outwardDate),
+      desc(mechanicalSparesTable.amountUsd),
+      desc(mechanicalSparesTable.id)
+    )
+
+  const lines: DrilldownLine[] = rows.map((row) => ({
+    id: row.id,
+    outwardDate: row.outwardDate,
+    jobCardNo: row.jobCardNo,
+    fleetId: toCanonicalFleetNumber(row.assetName),
+    subEquipment: row.subEquipment ?? "",
+    materialName: row.materialName,
+    partNumber: row.partNumber,
+    quantity: toNumber(row.quantity),
+    priceUsd:
+      row.priceUsd === null || row.priceUsd === undefined
+        ? null
+        : toNumber(row.priceUsd),
+    amountUsd: toNumber(row.amountUsd),
+  }))
+
+  // `amount_usd` can be NULL; SQL sorts those first under DESC, whereas a
+  // NULL amount counts as $0 everywhere else — re-sort on the parsed values.
+  return sortDrilldownLines(lines)
+}
+
+// The individual `mechanical_spares` lines behind any Workshop Analytics
+// figure. Uses the same date, fleet-type, canonical Miloto No and raw ERP
+// Sub-Equipment filters as the aggregates, so the total always matches.
+export async function getAnalyticsSparesDrilldown(
+  query: AnalyticsSparesDrilldownQuery
+): Promise<AnalyticsSparesDrilldown> {
+  await requireWorkshopAnalyticsAccess()
+
+  const data = getAnalyticsSparesDrilldownSchema.parse(query)
+  const filters: (SQL | undefined)[] = [
+    spendDateFilter(data.year, data.month),
+    data.fleetType ? fleetTypeFilter(data.fleetType) : undefined,
+  ]
+
+  if (data.fleetId) {
+    const assetIds = await assetIdsForFleetId(data.fleetId)
+    if (assetIds.length === 0) return { totalUsd: 0, rows: [] }
+    filters.push(inArray(mechanicalSparesTable.assetId, assetIds))
+  }
+
+  if (data.subEquipment) {
+    filters.push(sql`${subEquipmentKeyExpr()} = ${data.subEquipment}`)
+  }
+
+  const rows = await querySparesLines(filters)
+
+  return {
+    totalUsd: sumUsd(rows.map((row) => row.amountUsd)),
+    rows,
+  }
+}
+
+const getAssetCostReportDataSchema = z.object({
+  assetId: assetIdSchema,
+  year: yearSchema,
+  month: optionalMonthSchema,
+})
+
+export type AssetCostReportData = {
+  fleetId: string
+  periodLabel: string
+  totalUsd: number
+  summary: AssetSubEquipmentCosting[]
+  linesBySubEquipment: Record<string, DrilldownLine[]>
+}
+
+// One asset's Sub-Equipment summary plus every underlying Spares History
+// line, for the expandable single-asset table and its A4 PDF report. The
+// summary is derived from the same lines, so the two always agree.
+export async function getAssetCostReportData(
+  assetId: string,
+  year: number,
+  month?: number
+): Promise<AssetCostReportData> {
+  await requireWorkshopAnalyticsAccess()
+
+  const data = getAssetCostReportDataSchema.parse({ assetId, year, month })
+
+  const [asset] = await db
+    .select({ assetName: assetsTable.assetName })
+    .from(assetsTable)
+    .where(eq(assetsTable.id, data.assetId))
+    .limit(1)
+
+  const lines = await querySparesLines([
+    eq(mechanicalSparesTable.assetId, data.assetId),
+    spendDateFilter(data.year, data.month),
+  ])
+  const summary = summarizeLinesBySubEquipment(lines)
+
+  return {
+    fleetId: asset ? toCanonicalFleetNumber(asset.assetName) : assetId,
+    periodLabel: periodLabel(data.year, data.month),
+    totalUsd: sumUsd(summary.map((row) => row.totalUsd)),
+    summary,
+    linesBySubEquipment: groupLinesBySubEquipment(lines),
   }
 }

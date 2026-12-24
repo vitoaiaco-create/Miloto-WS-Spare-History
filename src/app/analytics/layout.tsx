@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server"
 import { ArrowLeft } from "lucide-react"
 import Link from "next/link"
 import { redirect } from "next/navigation"
+import { Suspense } from "react"
 
 import { AnalyticsNav } from "@/components/analytics-nav"
 import { Button } from "@/components/ui/button"
@@ -42,7 +43,10 @@ export default async function AnalyticsLayout({
           Workshop Analytics
         </h1>
 
-        <AnalyticsNav className="print:hidden" isAdmin={isAdmin} />
+        {/* The nav reads search params (to carry the period across tabs). */}
+        <Suspense fallback={<div className="h-11 w-full rounded-lg border bg-background print:hidden" />}>
+          <AnalyticsNav className="print:hidden" isAdmin={isAdmin} />
+        </Suspense>
 
         {children}
       </section>

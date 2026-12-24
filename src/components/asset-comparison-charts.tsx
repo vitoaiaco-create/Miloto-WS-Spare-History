@@ -36,8 +36,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { isStandardSubEquipment, STANDARD_SUB_EQUIPMENT } from "@/lib/asset-comparison"
-import { normalizeSubEquipment } from "@/lib/spreadsheet"
+import { orderSubEquipmentCategories } from "@/lib/asset-comparison"
 
 export type AssetComparisonPoint = FleetAssetCosting & {
   href: string
@@ -89,22 +88,22 @@ function hrefFromBarClick(data: unknown): string | null {
   return typeof href === "string" && href.length > 0 ? href : null
 }
 
+// Raw ERP Sub-Equipment values that carry spend in this view (or a fleet
+// average), standard fleet categories first.
 function subEquipmentOptions(
   assets: AssetComparisonPoint[],
   averages: Record<string, number>
 ) {
-  const extra = new Set<string>()
+  const totals = new Map<string, number>()
 
-  for (const key of Object.keys(averages)) extra.add(key)
+  for (const key of Object.keys(averages)) totals.set(key, 0)
   for (const asset of assets) {
-    for (const key of Object.keys(asset.subEquipmentSpend)) extra.add(key)
+    for (const [key, totalUsd] of Object.entries(asset.subEquipmentSpend)) {
+      totals.set(key, (totals.get(key) ?? 0) + totalUsd)
+    }
   }
 
-  const extras = [...extra]
-    .filter((key) => !isStandardSubEquipment(key))
-    .sort((left, right) => left.localeCompare(right))
-
-  return [...STANDARD_SUB_EQUIPMENT, ...extras]
+  return orderSubEquipmentCategories(totals)
 }
 
 function SpendBarChart({
@@ -235,7 +234,9 @@ export function AssetComparisonCharts({
   const overallChartRef = useRef<HTMLDivElement>(null)
   const subEqChartRef = useRef<HTMLDivElement>(null)
   const [selectedCategory, setSelectedCategory] = useState(
-    categories.includes("ENGINE") ? "ENGINE" : (categories[0] ?? "ENGINE")
+    categories.find((category) => category.toUpperCase() === "ENGINE") ??
+      categories[0] ??
+      ""
   )
   const categoryAverage = subEquipmentAverages[selectedCategory] ?? 0
   const subEquipmentData = assets.map((asset) => ({
@@ -301,7 +302,7 @@ export function AssetComparisonCharts({
                 <SelectContent>
                   {categories.map((category) => (
                     <SelectItem key={category} value={category}>
-                      {normalizeSubEquipment(category)}
+                      {category}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -320,7 +321,7 @@ export function AssetComparisonCharts({
               <SpendBarChart
                 data={subEquipmentData}
                 average={categoryAverage}
-                averageLabel={`${normalizeSubEquipment(selectedCategory)} avg ${formatUsdAxis(categoryAverage)}`}
+                averageLabel={`${selectedCategory} avg ${formatUsdAxis(categoryAverage)}`}
                 emptyMessage="No sub-equipment spend to chart for this view."
               />
             </div>
