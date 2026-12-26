@@ -78,22 +78,23 @@ export function DisciplinaryWorkspace({
       {initialError && (
         <Alert variant="destructive">
           <AlertTitle>Could not load cases</AlertTitle>
-          <AlertDescription>{initialError}</AlertDescription>
+          <AlertDescription className="wrap-anywhere">{initialError}</AlertDescription>
         </Alert>
       )}
 
       <Tabs value={tab} onValueChange={handleTabChange} className="gap-4">
-        <TabsList className="h-9 w-full max-w-xl justify-start">
-          <TabsTrigger className="px-3" value="generate">
+        {/* Stacks on phones, where the three labels don't fit side by side. */}
+        <TabsList className="w-full max-w-xl justify-start group-data-horizontal/tabs:h-9 max-sm:grid max-sm:grid-cols-1 max-sm:group-data-horizontal/tabs:h-auto">
+          <TabsTrigger className="px-3 max-sm:h-8" value="generate">
             Generate Charge
           </TabsTrigger>
-          <TabsTrigger className="px-3" value="kanban">
+          <TabsTrigger className="px-3 max-sm:h-8" value="kanban">
             Kanban Tracker
             <Badge variant="secondary" title="Active cases">
               {countActiveCases(cases)}
             </Badge>
           </TabsTrigger>
-          <TabsTrigger className="px-3" value="history">
+          <TabsTrigger className="px-3 max-sm:h-8" value="history">
             Historical Log
             <Badge variant="secondary" title="Total cases">
               {cases.length}
@@ -102,13 +103,13 @@ export function DisciplinaryWorkspace({
         </TabsList>
 
         {/* Kept mounted so an in-progress charge isn't lost when switching tabs. */}
-        <TabsContent value="generate" keepMounted>
+        <TabsContent className="min-w-0" value="generate" keepMounted>
           <DisciplinaryChargeGenerator
             onCaseLogged={() => void refreshCases()}
           />
         </TabsContent>
 
-        <TabsContent value="kanban">
+        <TabsContent className="min-w-0" value="kanban">
           <DisciplinaryKanban
             cases={cases}
             actions={actions}
@@ -117,7 +118,7 @@ export function DisciplinaryWorkspace({
           />
         </TabsContent>
 
-        <TabsContent value="history">
+        <TabsContent className="min-w-0" value="history">
           <DisciplinaryHistoryTable
             cases={cases}
             actions={actions}

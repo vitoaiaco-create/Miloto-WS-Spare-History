@@ -211,7 +211,7 @@ export function DisciplinaryHistoryTable({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-base font-semibold">Historical Log</h2>
           <p className="text-sm text-muted-foreground">
             Every logged case, including closed cases archived from the board.
@@ -221,8 +221,8 @@ export function DisciplinaryHistoryTable({
         <div className="flex items-center gap-2">{headerSlot}</div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end">
-        <div className="flex flex-col gap-1.5">
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor="history-search">Search</Label>
           <div className="relative">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -236,7 +236,7 @@ export function DisciplinaryHistoryTable({
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor="history-status">Status</Label>
           <Select
             items={STATUS_FILTER_ITEMS}
@@ -247,7 +247,7 @@ export function DisciplinaryHistoryTable({
               }
             }}
           >
-            <SelectTrigger id="history-status" className="w-full">
+            <SelectTrigger id="history-status" className="w-full min-w-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -260,7 +260,7 @@ export function DisciplinaryHistoryTable({
           </Select>
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor="history-from">From</Label>
           <Input
             id="history-from"
@@ -271,7 +271,7 @@ export function DisciplinaryHistoryTable({
           />
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor="history-to">To</Label>
           <Input
             id="history-to"
@@ -298,7 +298,7 @@ export function DisciplinaryHistoryTable({
         {cases.length === 1 ? "" : "s"}
       </p>
 
-      <div className="rounded-lg border bg-card">
+      <div className="min-w-0 overflow-hidden rounded-lg border bg-card">
         <Table>
           <TableHeader>
             <TableRow>
@@ -366,17 +366,34 @@ export function DisciplinaryHistoryTable({
 
                 return (
                   <TableRow key={caseItem.id}>
-                    <TableCell className="font-medium whitespace-nowrap">
+                    <TableCell
+                      className="max-w-48 truncate font-medium"
+                      title={caseItem.caseRef}
+                    >
                       {caseItem.caseRef}
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">
+                    <TableCell
+                      className="max-w-56 truncate"
+                      title={caseItem.driverName}
+                    >
                       {caseItem.driverName || "—"}
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">
+                    <TableCell
+                      className="max-w-32 truncate"
+                      title={caseItem.employeeNo}
+                    >
                       {caseItem.employeeNo || "—"}
                     </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{caseItem.fleetId}</Badge>
+                    <TableCell className="max-w-48">
+                      <Badge
+                        variant="outline"
+                        className="max-w-full min-w-0 shrink justify-start"
+                        title={caseItem.fleetId}
+                      >
+                        <span className="min-w-0 truncate">
+                          {caseItem.fleetId}
+                        </span>
+                      </Badge>
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground">
                       {formatCaseDateTime(caseItem.generatedAt)}
@@ -425,6 +442,7 @@ export function DisciplinaryHistoryTable({
                             <button
                               type="button"
                               className="cursor-pointer hover:bg-muted"
+                              aria-label={`Signed documents for ${caseItem.caseRef} (${caseItem.attachments.length})`}
                               onClick={() => onOpenSignedDocs(caseItem)}
                             />
                           ) : undefined
@@ -437,7 +455,7 @@ export function DisciplinaryHistoryTable({
                     <TableCell className="max-w-64">
                       {caseItem.disputeNote ? (
                         <p
-                          className="line-clamp-2 text-xs whitespace-normal text-muted-foreground"
+                          className="line-clamp-2 text-xs wrap-anywhere whitespace-normal text-muted-foreground"
                           title={caseItem.disputeNote}
                         >
                           {caseItem.disputeNote}
@@ -490,7 +508,11 @@ export function DisciplinaryHistoryTable({
                           aria-label={`Delete ${caseItem.caseRef}`}
                           onClick={() => setDeleteTarget(caseItem)}
                         >
-                          <Trash2Icon />
+                          {pending ? (
+                            <Loader2Icon className="animate-spin" />
+                          ) : (
+                            <Trash2Icon />
+                          )}
                         </Button>
                       </div>
                     </TableCell>

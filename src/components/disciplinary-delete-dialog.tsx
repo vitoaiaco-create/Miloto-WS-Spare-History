@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Loader2Icon } from "lucide-react"
+import { Loader2Icon, Trash2Icon } from "lucide-react"
 
 import {
   AlertDialog,
@@ -42,10 +42,12 @@ export function DeleteCaseDialog({
         if (!open && !pending) onClose()
       }}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Delete {caseItem.caseRef}?</AlertDialogTitle>
-          <AlertDialogDescription>
+      <AlertDialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] overflow-y-auto">
+        <AlertDialogHeader className="min-w-0">
+          <AlertDialogTitle className="min-w-0 wrap-anywhere">
+            Delete {caseItem.caseRef}?
+          </AlertDialogTitle>
+          <AlertDialogDescription className="min-w-0 wrap-anywhere">
             This permanently removes the case for{" "}
             {caseItem.driverName || "this driver"} and its signed documents
             from the tracker. This cannot be undone.
@@ -58,7 +60,11 @@ export function DeleteCaseDialog({
             disabled={pending}
             onClick={() => void handleConfirm()}
           >
-            {pending && <Loader2Icon className="animate-spin" />}
+            {pending ? (
+              <Loader2Icon className="animate-spin" />
+            ) : (
+              <Trash2Icon />
+            )}
             Delete case
           </Button>
         </AlertDialogFooter>

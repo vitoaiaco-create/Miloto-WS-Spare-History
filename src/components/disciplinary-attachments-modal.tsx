@@ -20,6 +20,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
@@ -169,8 +170,12 @@ export function DisciplinaryAttachmentsModal({
   const [selected, setSelected] = useState<File[]>([])
   const [inputKey, setInputKey] = useState(0)
   const [uploading, setUploading] = useState(false)
+  const [uploadErrors, setUploadErrors] = useState<string[]>([])
   const [deleteTarget, setDeleteTarget] = useState<Attachment | null>(null)
-  const [deleting, setDeleting] = useState(false)
+  // Stays set until the list has refreshed, so a deleted row can't be
+  // deleted twice.
+  const [deletingId, setDeletingId] = useState<number | null>(null)
+  const deleting = deletingId !== null
   const busyRef = useRef(false)
 
   const attachments = [...caseItem.attachments].sort(
@@ -179,12 +184,22 @@ export function DisciplinaryAttachmentsModal({
 
   function handleFilesChosen(files: FileList | null) {
     setSelected(files ? Array.from(files) : [])
+    setUploadErrors([])
+  }
+
+  function handleRemoveSelected(index: number) {
+    const next = selected.filter((_, i) => i !== index)
+    setSelected(next)
+    // Clear the native input too, otherwise it keeps naming the removed file
+    // and ignores picking that same file again.
+    if (next.length === 0) setInputKey((key) => key + 1)
   }
 
   async function handleUpload() {
     if (busyRef.current || selected.length === 0) return
     busyRef.current = true
     setUploading(true)
+    setUploadErrors([])
 
     let uploaded = 0
     const failures: string[] = []
@@ -233,18 +248,19 @@ export function DisciplinaryAttachmentsModal({
       await onChanged()
     }
     if (failures.length > 0) {
+      setUploadErrors(failures)
       toast.add({
         title:
           failures.length === 1
             ? "Upload failed"
             : `${failures.length} uploads failed`,
-        description: failures.join("\n"),
+        description: "See the details in the Signed Documents window.",
         type: "error",
       })
     }
 
     // Reset the picker (a file input can't be re-filled programmatically);
-    // failed files are named in the error toast so they can be re-picked.
+    // failed files are named in the inline alert so they can be re-picked.
     setSelected([])
     setInputKey((key) => key + 1)
     setUploading(false)
@@ -253,7 +269,7 @@ export function DisciplinaryAttachmentsModal({
 
   async function handleConfirmDelete() {
     if (!deleteTarget) return
-    setDeleting(true)
+    setDeletingId(deleteTarget.id)
     try {
       const response = await fetch(`/api/hr/attachments/${deleteTarget.id}`, {
         method: "DELETE",
@@ -263,7 +279,9 @@ export function DisciplinaryAttachmentsModal({
       }
       toast.add({
         title: "Document deleted",
-        description: deleteTarget.fileName,
+        description: (
+          <span className="wrap-anywhere">{deleteTarget.fileName}</span>
+        ),
         type: "success",
       })
       setDeleteTarget(null)
@@ -275,7 +293,7 @@ export function DisciplinaryAttachmentsModal({
         type: "error",
       })
     } finally {
-      setDeleting(false)
+      setDeletingId(null)
     }
   }
 
@@ -287,224 +305,256 @@ export function DisciplinaryAttachmentsModal({
           if (!open && !uploading) onClose()
         }}
       >
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
+        <DialogContent
+          showCloseButton={!uploading}
+          className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden sm:max-w-2xl"
+        >
+          <DialogHeader className="min-w-0 shrink-0 pr-8">
             <DialogTitle>Signed Documents</DialogTitle>
             <DialogDescription>
               Upload signed paperwork or dispute statements (PDF, JPG or PNG,
               up to 4.5 MB each).
             </DialogDescription>
-            <dl className="mt-1 grid grid-cols-3 gap-3 rounded-lg border bg-muted/40 p-3 text-xs">
-              <div className="min-w-0">
-                <dt className="text-muted-foreground">Case Ref</dt>
-                <dd className="truncate font-medium" title={caseItem.caseRef}>
-                  {caseItem.caseRef}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="text-muted-foreground">Offender</dt>
-                <dd
-                  className="truncate font-medium"
-                  title={caseItem.driverName}
-                >
-                  {caseItem.driverName || "—"}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="text-muted-foreground">Fleet ID</dt>
-                <dd className="truncate font-medium" title={caseItem.fleetId}>
-                  {caseItem.fleetId}
-                </dd>
-              </div>
-            </dl>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3">
-            <div className="grid gap-3 sm:grid-cols-[14rem_1fr]">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="attachment-doc-label">Document label</Label>
-                <Select
-                  items={DOC_LABEL_ITEMS}
-                  value={docLabel}
-                  disabled={uploading}
-                  onValueChange={(value) => {
-                    if (
-                      value &&
-                      (HR_ATTACHMENT_DOC_LABELS as readonly string[]).includes(
-                        value
-                      )
-                    ) {
-                      setDocLabel(value as HrAttachmentDocLabel)
-                    }
-                  }}
-                >
-                  <SelectTrigger id="attachment-doc-label" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {HR_ATTACHMENT_DOC_LABELS.map((label) => (
-                      <SelectItem key={label} value={label}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex min-w-0 flex-col gap-1.5">
-                <Label htmlFor="attachment-files">Files</Label>
-                <Input
-                  key={inputKey}
-                  id="attachment-files"
-                  type="file"
-                  multiple
-                  accept="application/pdf,image/jpeg,image/png"
-                  disabled={uploading}
-                  onChange={(event) => handleFilesChosen(event.target.files)}
-                />
-              </div>
-            </div>
+          {/* Scrolls as a whole only when the viewport is too short for the
+              form plus a usable list; otherwise just the list scrolls. The
+              negative margin keeps focus rings from being clipped. */}
+          <div className="-mx-1 flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
+            <dl className="grid min-w-0 shrink-0 grid-cols-1 gap-2 rounded-lg border bg-muted/40 p-3 text-xs sm:grid-cols-3">
+              {(
+                [
+                  ["Case Ref", caseItem.caseRef],
+                  ["Offender", caseItem.driverName],
+                  ["Fleet ID", caseItem.fleetId],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="min-w-0">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="font-medium wrap-anywhere">{value || "—"}</dd>
+                </div>
+              ))}
+            </dl>
 
-            {selected.length > 0 && (
-              <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
-                {selected.map((file, index) => (
-                  <li
-                    key={`${file.name}-${index}`}
-                    className="flex items-center gap-1.5"
+            <div className="flex min-w-0 shrink-0 flex-col gap-3">
+              <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <Label htmlFor="attachment-doc-label">Document label</Label>
+                  <Select
+                    items={DOC_LABEL_ITEMS}
+                    value={docLabel}
+                    disabled={uploading}
+                    onValueChange={(value) => {
+                      if (
+                        value &&
+                        (
+                          HR_ATTACHMENT_DOC_LABELS as readonly string[]
+                        ).includes(value)
+                      ) {
+                        setDocLabel(value as HrAttachmentDocLabel)
+                      }
+                    }}
                   >
-                    {isImageName(file.name) ? (
-                      <ImageIcon className="size-3 shrink-0" />
-                    ) : (
-                      <FileTextIcon className="size-3 shrink-0" />
-                    )}
-                    <span className="min-w-0 truncate">{file.name}</span>
-                    <span className="shrink-0">
-                      ({formatFileSize(file.size)})
-                    </span>
-                    {!uploading && (
+                    <SelectTrigger
+                      id="attachment-doc-label"
+                      className="w-full min-w-0"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {HR_ATTACHMENT_DOC_LABELS.map((label) => (
+                        <SelectItem key={label} value={label}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <Label htmlFor="attachment-files">Files</Label>
+                  <Input
+                    key={inputKey}
+                    id="attachment-files"
+                    type="file"
+                    multiple
+                    accept="application/pdf,image/jpeg,image/png"
+                    className="w-full min-w-0"
+                    disabled={uploading}
+                    onChange={(event) => handleFilesChosen(event.target.files)}
+                  />
+                </div>
+              </div>
+
+              {selected.length > 0 && (
+                <ul className="flex max-h-28 min-w-0 flex-col gap-1 overflow-y-auto text-xs text-muted-foreground">
+                  {selected.map((file, index) => (
+                    <li
+                      key={`${file.name}-${index}`}
+                      className="flex min-w-0 shrink-0 items-center gap-1.5"
+                    >
+                      {isImageName(file.name) ? (
+                        <ImageIcon className="size-3 shrink-0" />
+                      ) : (
+                        <FileTextIcon className="size-3 shrink-0" />
+                      )}
+                      <span className="min-w-0 truncate" title={file.name}>
+                        {file.name}
+                      </span>
+                      <span className="shrink-0">
+                        ({formatFileSize(file.size)})
+                      </span>
                       <button
                         type="button"
-                        className="ml-auto shrink-0 rounded p-0.5 hover:bg-muted"
+                        className="ml-auto shrink-0 rounded p-1 hover:bg-muted disabled:invisible"
+                        disabled={uploading}
                         aria-label={`Remove ${file.name}`}
-                        onClick={() =>
-                          setSelected((current) =>
-                            current.filter((_, i) => i !== index)
-                          )
-                        }
+                        onClick={() => handleRemoveSelected(index)}
                       >
                         <XIcon className="size-3" />
                       </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
+                    </li>
+                  ))}
+                </ul>
+              )}
 
-            <div className="flex justify-end">
-              <Button
-                disabled={uploading || selected.length === 0}
-                onClick={() => void handleUpload()}
-              >
-                {uploading ? (
-                  <Loader2Icon className="animate-spin" />
-                ) : (
-                  <UploadIcon />
-                )}
-                {uploading
-                  ? "Uploading…"
-                  : `Upload${selected.length > 1 ? ` ${selected.length} files` : ""}`}
-              </Button>
+              {uploadErrors.length > 0 && (
+                <Alert variant="destructive" className="min-w-0">
+                  <AlertTitle>Not uploaded</AlertTitle>
+                  <AlertDescription className="min-w-0">
+                    <ul className="flex max-h-28 min-w-0 flex-col gap-1 overflow-y-auto text-xs wrap-anywhere">
+                      {uploadErrors.map((message, index) => (
+                        <li key={index}>{message}</li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              <div className="flex min-w-0 justify-end">
+                <Button
+                  disabled={uploading || selected.length === 0}
+                  onClick={() => void handleUpload()}
+                >
+                  {uploading ? (
+                    <Loader2Icon className="animate-spin" />
+                  ) : (
+                    <UploadIcon />
+                  )}
+                  {uploading
+                    ? "Uploading…"
+                    : `Upload${selected.length > 1 ? ` ${selected.length} files` : ""}`}
+                </Button>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-2 border-t pt-3">
-            <h3 className="text-xs font-medium text-muted-foreground">
-              Uploaded documents ({attachments.length})
-            </h3>
-            {attachments.length === 0 ? (
-              <p className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
-                No signed documents uploaded yet.
-              </p>
-            ) : (
-              <ul className="flex max-h-72 flex-col gap-2 overflow-y-auto pr-1">
-                {attachments.map((attachment) => (
-                  <li
-                    key={attachment.id}
-                    className="flex items-center gap-3 rounded-lg border p-2.5"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Badge variant="secondary" className="shrink-0">
-                          {attachment.docLabel}
-                        </Badge>
-                        <span
-                          className="min-w-0 truncate text-sm font-medium"
-                          title={attachment.fileName}
-                        >
-                          {attachment.fileName}
-                        </span>
+            <div
+              className={cn(
+                "flex min-w-0 flex-col gap-2 border-t pt-3",
+                // Long lists may shrink and scroll, but never below ~2 cards.
+                attachments.length > 2 ? "min-h-48 flex-1" : "shrink-0"
+              )}
+            >
+              <h3 className="shrink-0 text-xs font-medium text-muted-foreground">
+                Uploaded documents ({attachments.length})
+              </h3>
+              {attachments.length === 0 ? (
+                <p className="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
+                  No signed documents uploaded yet.
+                </p>
+              ) : (
+                <ul className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+                  {attachments.map((attachment) => (
+                    <li
+                      key={attachment.id}
+                      className="flex min-w-0 shrink-0 flex-col gap-2 rounded-lg border p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                          <Badge variant="secondary">
+                            {attachment.docLabel}
+                          </Badge>
+                          <span
+                            className="max-w-full min-w-0 truncate text-sm font-medium"
+                            title={attachment.fileName}
+                          >
+                            {attachment.fileName}
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {formatFileSize(attachment.fileSize)} · Uploaded{" "}
+                          {formatCaseDateTime(attachment.uploadedAt)}
+                        </p>
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        {formatFileSize(attachment.fileSize)} · Uploaded{" "}
-                        {formatCaseDateTime(attachment.uploadedAt)}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <a
-                        href={`/api/hr/attachments/${attachment.id}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={cn(
-                          buttonVariants({ variant: "outline", size: "xs" })
-                        )}
-                      >
-                        <ExternalLinkIcon />
-                        View / Download
-                      </a>
-                      <Button
-                        variant="destructive"
-                        size="xs"
-                        disabled={uploading}
-                        onClick={() => setDeleteTarget(attachment)}
-                      >
-                        <Trash2Icon />
-                        Delete
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
+                      <div className="flex shrink-0 items-center gap-2">
+                        <a
+                          href={`/api/hr/attachments/${attachment.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`View or download ${attachment.fileName}`}
+                          className={cn(
+                            buttonVariants({ variant: "outline", size: "xs" })
+                          )}
+                        >
+                          <ExternalLinkIcon />
+                          View / Download
+                        </a>
+                        <Button
+                          variant="destructive"
+                          size="xs"
+                          disabled={uploading || deletingId !== null}
+                          aria-label={`Delete ${attachment.fileName}`}
+                          onClick={() => setDeleteTarget(attachment)}
+                        >
+                          {deletingId === attachment.id ? (
+                            <Loader2Icon className="animate-spin" />
+                          ) : (
+                            <Trash2Icon />
+                          )}
+                          Delete
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         </DialogContent>
       </Dialog>
 
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteTarget(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this document?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteTarget?.fileName} will be permanently removed from{" "}
-              {caseItem.caseRef}. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
-            <Button
-              variant="destructive"
-              disabled={deleting}
-              onClick={() => void handleConfirmDelete()}
-            >
-              {deleting && <Loader2Icon className="animate-spin" />}
-              Delete document
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {deleteTarget && (
+        <AlertDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !deleting) setDeleteTarget(null)
+          }}
+        >
+          <AlertDialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] overflow-y-auto">
+            <AlertDialogHeader className="min-w-0">
+              <AlertDialogTitle>Delete this document?</AlertDialogTitle>
+              <AlertDialogDescription className="min-w-0 wrap-anywhere">
+                {deleteTarget.fileName} will be permanently removed from{" "}
+                {caseItem.caseRef}. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+              <Button
+                variant="destructive"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleting ? (
+                  <Loader2Icon className="animate-spin" />
+                ) : (
+                  <Trash2Icon />
+                )}
+                Delete document
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </>
   )
 }

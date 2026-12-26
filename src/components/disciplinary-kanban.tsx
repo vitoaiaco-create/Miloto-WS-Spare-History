@@ -119,28 +119,33 @@ function DisputeNoteDialog({
         if (!open && !saving) onClose()
       }}
     >
-      <DialogContent>
-        <DialogHeader>
+      <DialogContent
+        showCloseButton={!saving}
+        className="flex max-h-[85vh] w-[calc(100vw-2rem)] flex-col overflow-hidden"
+      >
+        <DialogHeader className="min-w-0 shrink-0 pr-8">
           <DialogTitle>
             {caseItem.disputeNote ? "Edit" : "Add"} dispute note
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="wrap-anywhere">
             {caseItem.caseRef}
             {caseItem.driverName ? ` · ${caseItem.driverName}` : ""}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-2">
+        <div className="-mx-1 flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pb-1">
           <Label htmlFor={inputId}>Note</Label>
           <Textarea
             id={inputId}
             value={draft}
             rows={5}
             autoFocus
+            disabled={saving}
+            className="min-w-0 shrink-0"
             placeholder="Why was the charge disputed?"
             onChange={(event) => setDraft(event.target.value)}
           />
         </div>
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button variant="outline" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
@@ -185,13 +190,16 @@ function KanbanCard({
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       className={cn(
-        "flex cursor-grab flex-col gap-2.5 rounded-lg border bg-card p-3 text-card-foreground shadow-xs transition-opacity active:cursor-grabbing",
+        "flex min-w-0 cursor-grab flex-col gap-2.5 rounded-lg border bg-card p-3 text-card-foreground shadow-xs transition-opacity active:cursor-grabbing",
         isDragging && "opacity-40",
         pending && "cursor-progress opacity-70"
       )}
     >
-      <div className="flex items-start justify-between gap-2">
-        <h3 className="min-w-0 truncate text-sm font-semibold">
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <h3
+          className="min-w-0 truncate text-sm font-semibold"
+          title={caseItem.caseRef}
+        >
           {caseItem.caseRef}
         </h3>
         <DropdownMenu>
@@ -245,17 +253,23 @@ function KanbanCard({
         </DropdownMenu>
       </div>
 
-      <div className="flex flex-col gap-0.5 text-sm">
+      <div className="flex min-w-0 flex-col gap-0.5 text-sm">
         <p className="truncate font-medium" title={caseItem.driverName}>
           {caseItem.driverName || "—"}
         </p>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs wrap-anywhere text-muted-foreground">
           ID No: {caseItem.employeeNo || "—"}
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant="outline">Fleet {caseItem.fleetId}</Badge>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {/* Multi-vehicle cases list several fleet IDs, so let the badge wrap. */}
+        <Badge
+          variant="outline"
+          className="h-auto min-h-5 max-w-full min-w-0 shrink justify-start rounded-xl text-left wrap-anywhere whitespace-normal"
+        >
+          Fleet {caseItem.fleetId}
+        </Badge>
         {caseItem.status === "AWAITING_SIGNATURE" && (
           <ElapsedBadge generatedAt={caseItem.generatedAt} now={now} />
         )}
@@ -267,6 +281,7 @@ function KanbanCard({
               <button
                 type="button"
                 className="cursor-pointer hover:bg-muted"
+                aria-label={`Signed documents for ${caseItem.caseRef} (${attachmentCount})`}
                 onClick={() => onOpenSignedDocs(caseItem)}
               />
             ) : undefined
@@ -282,15 +297,15 @@ function KanbanCard({
       </p>
 
       {caseItem.disputeNote && (
-        <div className="flex items-start gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground">
+        <div className="flex min-w-0 items-start gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground">
           <MessageSquareTextIcon className="mt-0.5 size-3 shrink-0" />
-          <p className="line-clamp-2" title={caseItem.disputeNote}>
+          <p className="line-clamp-2 min-w-0 wrap-anywhere" title={caseItem.disputeNote}>
             {caseItem.disputeNote}
           </p>
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5 border-t pt-2.5">
+      <div className="flex min-w-0 flex-wrap gap-1.5 border-t pt-2.5">
         {(
           [
             ["charge", "Charge .docx"],
@@ -386,7 +401,7 @@ export function DisciplinaryKanban({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-base font-semibold">Kanban Tracker</h2>
           <p className="text-sm text-muted-foreground">
             Drag cards between columns or use the card menu to move a case
@@ -397,7 +412,7 @@ export function DisciplinaryKanban({
         <div className="flex items-center gap-2">{headerSlot}</div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
         {columns.map(({ status, items }) => (
           <section
             key={status}
@@ -417,7 +432,7 @@ export function DisciplinaryKanban({
             }}
             onDrop={(event) => handleDrop(event, status)}
             className={cn(
-              "flex min-h-48 flex-col rounded-xl border bg-muted/40 transition-colors",
+              "flex min-h-48 min-w-0 flex-col rounded-xl border bg-muted/40 transition-colors",
               overStatus === status &&
                 draggingId !== null &&
                 "border-primary bg-primary/5 ring-2 ring-primary/30"
@@ -442,7 +457,7 @@ export function DisciplinaryKanban({
               )}
             </header>
 
-            <div className="flex flex-1 flex-col gap-3 p-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-3 p-3">
               {items.length === 0 ? (
                 <p className="m-auto py-8 text-center text-xs text-muted-foreground">
                   No cases

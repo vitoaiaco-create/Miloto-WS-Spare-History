@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { FileDownIcon } from "lucide-react"
+import { FileDownIcon, Loader2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -47,10 +47,12 @@ export function DisciplinaryPdfExportButton({
     [cases, scope, from, to]
   )
 
-  function handleDownload() {
+  async function handleDownload() {
     if (matching.length === 0) return
     setGenerating(true)
     try {
+      // PDF generation blocks the main thread; let the spinner paint first.
+      await new Promise((resolve) => setTimeout(resolve, 50))
       generateHrDisciplinaryPdfReport(matching, {
         scopeLabel: HR_REPORT_SCOPE_LABELS[scope],
         fromDate: from || undefined,
@@ -81,8 +83,8 @@ export function DisciplinaryPdfExportButton({
         Export HR Report (PDF)
       </DialogTrigger>
 
-      <DialogContent>
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] w-[calc(100vw-2rem)] flex-col overflow-hidden">
+        <DialogHeader className="min-w-0 shrink-0 pr-8">
           <DialogTitle>Export HR Report (PDF)</DialogTitle>
           <DialogDescription>
             Choose which cases to include. The report is generated in your
@@ -90,8 +92,8 @@ export function DisciplinaryPdfExportButton({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
+        <div className="-mx-1 flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor="pdf-scope">Scope</Label>
             <Select
               items={HR_REPORT_SCOPE_LABELS}
@@ -102,7 +104,7 @@ export function DisciplinaryPdfExportButton({
                 }
               }}
             >
-              <SelectTrigger id="pdf-scope" className="w-full">
+              <SelectTrigger id="pdf-scope" className="w-full min-w-0">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -117,8 +119,8 @@ export function DisciplinaryPdfExportButton({
             </Select>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor="pdf-from">From (optional)</Label>
               <Input
                 id="pdf-from"
@@ -128,7 +130,7 @@ export function DisciplinaryPdfExportButton({
                 onChange={(event) => setFrom(event.target.value)}
               />
             </div>
-            <div className="flex flex-col gap-1.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor="pdf-to">To (optional)</Label>
               <Input
                 id="pdf-to"
@@ -148,12 +150,16 @@ export function DisciplinaryPdfExportButton({
           </p>
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button
             disabled={matching.length === 0 || generating}
-            onClick={handleDownload}
+            onClick={() => void handleDownload()}
           >
-            <FileDownIcon />
+            {generating ? (
+              <Loader2Icon className="animate-spin" />
+            ) : (
+              <FileDownIcon />
+            )}
             Download PDF
           </Button>
         </DialogFooter>
