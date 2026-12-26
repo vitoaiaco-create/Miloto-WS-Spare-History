@@ -6,6 +6,7 @@ import {
   ArrowUpDownIcon,
   ArrowUpIcon,
   DownloadIcon,
+  EyeIcon,
   Loader2Icon,
   PaperclipIcon,
   SearchIcon,
@@ -35,8 +36,10 @@ import {
 } from "@/components/ui/table"
 import type { DisciplinaryCaseActions } from "@/hooks/use-disciplinary-case-actions"
 import {
+  compareNullsLast,
   formatCaseDateTime,
   HR_DISCIPLINARY_STATUSES,
+  parsePenaltyAmount,
   STATUS_SHORT_LABELS,
   type DisciplinaryCase,
   type HrDisciplinaryStatus,
@@ -55,7 +58,9 @@ type SortKey =
   | "driverName"
   | "employeeNo"
   | "fleetId"
+  | "penalty"
   | "generatedAt"
+  | "closedAt"
   | "status"
   | "attachments"
 
@@ -63,7 +68,43 @@ type SortState = { key: SortKey; direction: "asc" | "desc" }
 
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
 
-function compareCases(a: DisciplinaryCase, b: DisciplinaryCase, key: SortKey) {
+// Dates, amounts and counts are most useful newest/largest first.
+const DESC_FIRST_KEYS: ReadonlySet<SortKey> = new Set<SortKey>([
+  "penalty",
+  "generatedAt",
+  "closedAt",
+  "attachments",
+])
+
+function compareCases(
+  a: DisciplinaryCase,
+  b: DisciplinaryCase,
+  { key, direction }: SortState
+) {
+  // These two can be blank, and blanks stay last in either direction.
+  if (key === "penalty") {
+    return compareNullsLast(
+      parsePenaltyAmount(a.documentPayload.penalty_amount),
+      parsePenaltyAmount(b.documentPayload.penalty_amount),
+      direction
+    )
+  }
+  if (key === "closedAt") {
+    return compareNullsLast(
+      a.closedAt?.getTime() ?? null,
+      b.closedAt?.getTime() ?? null,
+      direction
+    )
+  }
+  const ascending = compareAscending(a, b, key)
+  return direction === "asc" ? ascending : -ascending
+}
+
+function compareAscending(
+  a: DisciplinaryCase,
+  b: DisciplinaryCase,
+  key: Exclude<SortKey, "penalty" | "closedAt">
+) {
   switch (key) {
     case "caseRef":
       return collator.compare(a.caseRef, b.caseRef)
@@ -99,13 +140,13 @@ function SortableHead({
   sortKey,
   sort,
   onSort,
-  className,
+  align = "left",
 }: {
   label: string
   sortKey: SortKey
   sort: SortState
   onSort: (key: SortKey) => void
-  className?: string
+  align?: "left" | "right"
 }) {
   const active = sort.key === sortKey
   const Icon = !active
@@ -116,7 +157,7 @@ function SortableHead({
 
   return (
     <TableHead
-      className={className}
+      className={cn(align === "right" && "text-right")}
       aria-sort={
         active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"
       }
@@ -124,7 +165,10 @@ function SortableHead({
       <Button
         variant="ghost"
         size="sm"
-        className="-ml-2.5 h-7 px-2.5 font-medium"
+        className={cn(
+          "h-7 px-2.5 font-medium",
+          align === "right" ? "-mr-2.5" : "-ml-2.5"
+        )}
         onClick={() => onSort(sortKey)}
       >
         {label}
@@ -139,6 +183,7 @@ export function DisciplinaryHistoryTable({
   actions,
   headerSlot,
   onOpenSignedDocs,
+  onOpenSummary,
 }: {
   cases: DisciplinaryCase[]
   actions: DisciplinaryCaseActions
@@ -146,6 +191,8 @@ export function DisciplinaryHistoryTable({
   headerSlot?: ReactNode
   // Wired to the Signed Docs modal in the next step.
   onOpenSignedDocs?: (caseItem: DisciplinaryCase) => void
+  // Opens the read-only Charge Summary modal.
+  onOpenSummary: (caseItem: DisciplinaryCase) => void
 }) {
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL")
@@ -177,8 +224,7 @@ export function DisciplinaryHistoryTable({
       )
     })
 
-    const direction = sort.direction === "asc" ? 1 : -1
-    return filtered.sort((a, b) => direction * compareCases(a, b, sort.key))
+    return filtered.sort((a, b) => compareCases(a, b, sort))
   }, [cases, search, statusFilter, from, to, sort])
 
   const hasFilters =
@@ -188,12 +234,7 @@ export function DisciplinaryHistoryTable({
     setSort((current) =>
       current.key === key
         ? { key, direction: current.direction === "asc" ? "desc" : "asc" }
-        : // Dates and counts are most useful newest/largest first.
-          {
-            key,
-            direction:
-              key === "generatedAt" || key === "attachments" ? "desc" : "asc",
-          }
+        : { key, direction: DESC_FIRST_KEYS.has(key) ? "desc" : "asc" }
     )
   }
 
@@ -327,8 +368,21 @@ export function DisciplinaryHistoryTable({
                 onSort={handleSort}
               />
               <SortableHead
+                label="Penalty"
+                sortKey="penalty"
+                sort={sort}
+                onSort={handleSort}
+                align="right"
+              />
+              <SortableHead
                 label="Generated Date"
                 sortKey="generatedAt"
+                sort={sort}
+                onSort={handleSort}
+              />
+              <SortableHead
+                label="Closed Date"
+                sortKey="closedAt"
                 sort={sort}
                 onSort={handleSort}
               />
@@ -352,7 +406,7 @@ export function DisciplinaryHistoryTable({
             {rows.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={9}
+                  colSpan={11}
                   className="h-24 text-center text-muted-foreground"
                 >
                   {cases.length === 0
@@ -395,8 +449,19 @@ export function DisciplinaryHistoryTable({
                         </span>
                       </Badge>
                     </TableCell>
+                    <TableCell
+                      className="max-w-40 truncate text-right font-mono tabular-nums"
+                      title={caseItem.documentPayload.penalty_amount}
+                    >
+                      {caseItem.documentPayload.penalty_amount || "—"}
+                    </TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground">
                       {formatCaseDateTime(caseItem.generatedAt)}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                      {caseItem.closedAt
+                        ? formatCaseDateTime(caseItem.closedAt)
+                        : "—"}
                     </TableCell>
                     <TableCell>
                       <Select
@@ -419,7 +484,7 @@ export function DisciplinaryHistoryTable({
                       >
                         <SelectTrigger
                           size="sm"
-                          className="w-40"
+                          className="w-44"
                           aria-label={`Status for ${caseItem.caseRef}`}
                         >
                           <SelectValue />
@@ -466,6 +531,15 @@ export function DisciplinaryHistoryTable({
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          aria-label={`View summary for ${caseItem.caseRef}`}
+                          onClick={() => onOpenSummary(caseItem)}
+                        >
+                          <EyeIcon />
+                          Summary
+                        </Button>
                         {(
                           [
                             ["charge", "Charge"],

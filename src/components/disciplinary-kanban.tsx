@@ -4,9 +4,11 @@ import { useState, type DragEvent, type ReactNode } from "react"
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  BanknoteIcon,
   ClockIcon,
   DownloadIcon,
   EllipsisIcon,
+  EyeIcon,
   Loader2Icon,
   MessageSquareTextIcon,
   PaperclipIcon,
@@ -169,6 +171,7 @@ function KanbanCard({
   onEditNote,
   onDelete,
   onOpenSignedDocs,
+  onOpenSummary,
 }: {
   caseItem: DisciplinaryCase
   now: number
@@ -179,9 +182,11 @@ function KanbanCard({
   onEditNote: () => void
   onDelete: () => void
   onOpenSignedDocs?: (caseItem: DisciplinaryCase) => void
+  onOpenSummary: (caseItem: DisciplinaryCase) => void
 }) {
   const pending = actions.isPending(caseItem.id)
   const attachmentCount = caseItem.attachments.length
+  const penaltyAmount = caseItem.documentPayload.penalty_amount
   const currentIndex = HR_DISCIPLINARY_STATUSES.indexOf(caseItem.status)
 
   return (
@@ -270,6 +275,16 @@ function KanbanCard({
         >
           Fleet {caseItem.fleetId}
         </Badge>
+        {penaltyAmount && (
+          <Badge
+            variant="secondary"
+            title="Penalty amount"
+            className="h-auto min-h-5 max-w-full min-w-0 shrink justify-start rounded-xl bg-emerald-100 text-left font-semibold wrap-anywhere whitespace-normal text-emerald-800 tabular-nums dark:bg-emerald-950 dark:text-emerald-300"
+          >
+            <BanknoteIcon className="shrink-0" />
+            {penaltyAmount}
+          </Badge>
+        )}
         {caseItem.status === "AWAITING_SIGNATURE" && (
           <ElapsedBadge generatedAt={caseItem.generatedAt} now={now} />
         )}
@@ -292,9 +307,12 @@ function KanbanCard({
         </Badge>
       </div>
 
-      <p className="text-xs text-muted-foreground">
-        Generated {formatCaseDateTime(caseItem.generatedAt)}
-      </p>
+      <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
+        <p>Generated {formatCaseDateTime(caseItem.generatedAt)}</p>
+        {caseItem.closedAt && (
+          <p>Closed {formatCaseDateTime(caseItem.closedAt)}</p>
+        )}
+      </div>
 
       {caseItem.disputeNote && (
         <div className="flex min-w-0 items-start gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground">
@@ -306,6 +324,15 @@ function KanbanCard({
       )}
 
       <div className="flex min-w-0 flex-wrap gap-1.5 border-t pt-2.5">
+        <Button
+          variant="outline"
+          size="xs"
+          aria-label={`Summary for ${caseItem.caseRef}`}
+          onClick={() => onOpenSummary(caseItem)}
+        >
+          <EyeIcon />
+          Summary
+        </Button>
         {(
           [
             ["charge", "Charge .docx"],
@@ -337,6 +364,7 @@ export function DisciplinaryKanban({
   actions,
   headerSlot,
   onOpenSignedDocs,
+  onOpenSummary,
 }: {
   cases: DisciplinaryCase[]
   actions: DisciplinaryCaseActions
@@ -344,6 +372,8 @@ export function DisciplinaryKanban({
   headerSlot?: ReactNode
   // Opens the Signed Documents modal (see disciplinary-workspace.tsx).
   onOpenSignedDocs?: (caseItem: DisciplinaryCase) => void
+  // Opens the read-only Charge Summary modal.
+  onOpenSummary: (caseItem: DisciplinaryCase) => void
 }) {
   const now = useNow()
   const [draggingId, setDraggingId] = useState<number | null>(null)
@@ -482,6 +512,7 @@ export function DisciplinaryKanban({
                     onEditNote={() => setNoteTarget(caseItem)}
                     onDelete={() => setDeleteTarget(caseItem)}
                     onOpenSignedDocs={onOpenSignedDocs}
+                    onOpenSummary={onOpenSummary}
                   />
                 ))
               )}

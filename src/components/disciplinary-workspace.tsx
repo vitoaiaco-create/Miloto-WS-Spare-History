@@ -8,6 +8,7 @@ import { DisciplinaryChargeGenerator } from "@/components/disciplinary-charge-ge
 import { DisciplinaryHistoryTable } from "@/components/disciplinary-history-table"
 import { DisciplinaryKanban } from "@/components/disciplinary-kanban"
 import { DisciplinaryPdfExportButton } from "@/components/disciplinary-pdf-export-button"
+import { DisciplinarySummaryModal } from "@/components/disciplinary-summary-modal"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -30,6 +31,7 @@ export function DisciplinaryWorkspace({
   const [tab, setTab] = useState<TabValue>("generate")
   const [cases, setCases] = useState(initialCases)
   const [docsCaseId, setDocsCaseId] = useState<number | null>(null)
+  const [summaryCaseId, setSummaryCaseId] = useState<number | null>(null)
   const actions = useDisciplinaryCaseActions(setCases)
 
   const refreshCases = useCallback(async () => {
@@ -54,14 +56,23 @@ export function DisciplinaryWorkspace({
     }
   }, [])
 
-  // Keyed by id (not the case object) so the modal always shows the latest
-  // attachments after `refreshCases` replaces the list. Closes itself if the
+  // Keyed by id (not the case object) so the modals always show the latest
+  // data after `refreshCases` replaces the list. They close themselves if the
   // case disappears.
   const docsCase =
     docsCaseId === null ? null : (cases.find((c) => c.id === docsCaseId) ?? null)
 
+  const summaryCase =
+    summaryCaseId === null
+      ? null
+      : (cases.find((c) => c.id === summaryCaseId) ?? null)
+
   function openSignedDocs(caseItem: DisciplinaryCase) {
     setDocsCaseId(caseItem.id)
+  }
+
+  function openSummary(caseItem: DisciplinaryCase) {
+    setSummaryCaseId(caseItem.id)
   }
 
   function handleTabChange(value: unknown) {
@@ -115,6 +126,7 @@ export function DisciplinaryWorkspace({
             actions={actions}
             headerSlot={<DisciplinaryPdfExportButton cases={cases} />}
             onOpenSignedDocs={openSignedDocs}
+            onOpenSummary={openSummary}
           />
         </TabsContent>
 
@@ -124,6 +136,7 @@ export function DisciplinaryWorkspace({
             actions={actions}
             headerSlot={<DisciplinaryPdfExportButton cases={cases} />}
             onOpenSignedDocs={openSignedDocs}
+            onOpenSummary={openSummary}
           />
         </TabsContent>
       </Tabs>
@@ -133,6 +146,13 @@ export function DisciplinaryWorkspace({
           caseItem={docsCase}
           onClose={() => setDocsCaseId(null)}
           onChanged={refreshCases}
+        />
+      )}
+      {summaryCase && (
+        <DisciplinarySummaryModal
+          caseItem={summaryCase}
+          actions={actions}
+          onClose={() => setSummaryCaseId(null)}
         />
       )}
     </div>

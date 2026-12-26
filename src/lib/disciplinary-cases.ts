@@ -54,6 +54,26 @@ export function formatCaseDate(date: Date) {
   return format(date, "dd MMM yyyy")
 }
 
+// Numeric value of a free-text penalty ("K1,500", "ZMW 1 500.00") for sorting.
+// Reads the first number only; null when there isn't one.
+export function parsePenaltyAmount(value: string | null | undefined) {
+  const match = value?.match(/(?:\d{1,3}(?:[,\s]\d{3})+(?!\d)|\d+)(?:\.\d+)?/)
+  return match ? Number(match[0].replace(/[,\s]/g, "")) : null
+}
+
+// Compares nullable numbers in the given direction, keeping nulls last both
+// ways (so blank cells never crowd out real values).
+export function compareNullsLast(
+  a: number | null,
+  b: number | null,
+  direction: "asc" | "desc"
+) {
+  if (a === null || b === null) {
+    return Number(a === null) - Number(b === null)
+  }
+  return direction === "asc" ? a - b : b - a
+}
+
 // "5h 12m" under a day, "2d 4h" from a day onwards.
 export function formatElapsed(ms: number) {
   const totalMinutes = Math.max(0, Math.floor(ms / 60_000))
