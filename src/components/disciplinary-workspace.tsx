@@ -67,7 +67,9 @@ export function DisciplinaryWorkspace({
       ? null
       : (cases.find((c) => c.id === summaryCaseId) ?? null)
 
+  // Also reached from the summary modal, which it replaces.
   function openSignedDocs(caseItem: DisciplinaryCase) {
+    setSummaryCaseId(null)
     setDocsCaseId(caseItem.id)
   }
 
@@ -153,6 +155,7 @@ export function DisciplinaryWorkspace({
           caseItem={summaryCase}
           actions={actions}
           onClose={() => setSummaryCaseId(null)}
+          onOpenSignedDocs={openSignedDocs}
         />
       )}
     </div>

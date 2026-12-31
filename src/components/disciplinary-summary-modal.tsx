@@ -1,9 +1,15 @@
 "use client"
 
-import { BanknoteIcon, DownloadIcon, Loader2Icon } from "lucide-react"
+import {
+  BanknoteIcon,
+  DownloadIcon,
+  ExternalLinkIcon,
+  Loader2Icon,
+  UploadIcon,
+} from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -45,6 +51,76 @@ function SummarySection({
   )
 }
 
+function SignedDocumentsSection({
+  caseItem,
+  onOpenSignedDocs,
+}: {
+  caseItem: DisciplinaryCase
+  onOpenSignedDocs?: (caseItem: DisciplinaryCase) => void
+}) {
+  const attachments = [...caseItem.attachments].sort(
+    (a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime()
+  )
+
+  return (
+    <section className="flex min-w-0 shrink-0 flex-col gap-2 border-t pt-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">
+          Signed Documents &amp; Dispute Letters ({attachments.length})
+        </h3>
+        {onOpenSignedDocs && (
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onOpenSignedDocs(caseItem)}
+          >
+            <UploadIcon />
+            Upload / Manage Docs
+          </Button>
+        )}
+      </div>
+      {attachments.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No signed documents or dispute letters uploaded yet.
+        </p>
+      ) : (
+        <ul className="flex min-w-0 flex-col gap-2">
+          {attachments.map((attachment) => (
+            <li
+              key={attachment.id}
+              className="flex min-w-0 flex-col gap-2 rounded-lg border p-2.5 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Badge variant="secondary">{attachment.docLabel}</Badge>
+                <span
+                  className="min-w-0 truncate text-sm font-medium"
+                  title={attachment.fileName}
+                >
+                  {attachment.fileName}
+                </span>
+              </div>
+              <a
+                href={`/api/hr/attachments/${attachment.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`View or download ${attachment.fileName}`}
+                className={buttonVariants({
+                  variant: "outline",
+                  size: "xs",
+                  className: "self-start sm:self-auto",
+                })}
+              >
+                <ExternalLinkIcon />
+                View / Download
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 // Read-only view of a case's stored charge. Mount this only while a summary is
 // open; `onClose` unmounts it. `caseItem` should come from the workspace's
 // live `cases` state.
@@ -52,10 +128,13 @@ export function DisciplinarySummaryModal({
   caseItem,
   actions,
   onClose,
+  onOpenSignedDocs,
 }: {
   caseItem: DisciplinaryCase
   actions: DisciplinaryCaseActions
   onClose: () => void
+  // Switches to the Signed Documents modal, where files are uploaded/deleted.
+  onOpenSignedDocs?: (caseItem: DisciplinaryCase) => void
 }) {
   const payload = caseItem.documentPayload
 
@@ -131,6 +210,10 @@ export function DisciplinarySummaryModal({
           {caseItem.disputeNote && (
             <SummarySection title="Dispute Note" text={caseItem.disputeNote} />
           )}
+          <SignedDocumentsSection
+            caseItem={caseItem}
+            onOpenSignedDocs={onOpenSignedDocs}
+          />
         </div>
 
         <DialogFooter className="min-w-0 shrink-0">

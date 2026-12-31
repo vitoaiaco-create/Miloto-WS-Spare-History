@@ -56,7 +56,6 @@ const STATUS_FILTER_ITEMS: Record<StatusFilter, string> = {
 type SortKey =
   | "caseRef"
   | "driverName"
-  | "employeeNo"
   | "fleetId"
   | "penalty"
   | "generatedAt"
@@ -110,8 +109,6 @@ function compareAscending(
       return collator.compare(a.caseRef, b.caseRef)
     case "driverName":
       return collator.compare(a.driverName, b.driverName)
-    case "employeeNo":
-      return collator.compare(a.employeeNo, b.employeeNo)
     case "fleetId":
       return collator.compare(a.fleetId, b.fleetId)
     case "generatedAt":
@@ -135,45 +132,71 @@ function endOfDay(value: string) {
   return value ? new Date(`${value}T23:59:59.999`).getTime() : null
 }
 
+type SortOption = { label: string; sortKey: SortKey }
+
+const DATE_SORT_OPTIONS: readonly SortOption[] = [
+  { label: "Generated", sortKey: "generatedAt" },
+  { label: "Closed", sortKey: "closedAt" },
+]
+
+// Keeps the row actions on screen when the table has to scroll sideways.
+const STICKY_ACTIONS_CLASS =
+  "sticky right-0 z-10 bg-card shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+
+// One header cell with a sort button per option, for columns that merge
+// several sortable values.
 function SortableHead({
-  label,
-  sortKey,
+  options,
   sort,
   onSort,
   align = "left",
 }: {
-  label: string
-  sortKey: SortKey
+  options: readonly SortOption[]
   sort: SortState
   onSort: (key: SortKey) => void
   align?: "left" | "right"
 }) {
-  const active = sort.key === sortKey
-  const Icon = !active
-    ? ArrowUpDownIcon
-    : sort.direction === "asc"
-      ? ArrowUpIcon
-      : ArrowDownIcon
+  const columnActive = options.some((option) => option.sortKey === sort.key)
 
   return (
     <TableHead
       className={cn(align === "right" && "text-right")}
       aria-sort={
-        active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"
+        columnActive
+          ? sort.direction === "asc"
+            ? "ascending"
+            : "descending"
+          : "none"
       }
     >
-      <Button
-        variant="ghost"
-        size="sm"
+      <div
         className={cn(
-          "h-7 px-2.5 font-medium",
-          align === "right" ? "-mr-2.5" : "-ml-2.5"
+          "flex items-center",
+          align === "right" ? "-mr-1.5 justify-end" : "-ml-1.5"
         )}
-        onClick={() => onSort(sortKey)}
       >
-        {label}
-        <Icon className={cn(!active && "opacity-40")} />
-      </Button>
+        {options.map(({ label, sortKey }) => {
+          const active = sort.key === sortKey
+          const Icon = !active
+            ? ArrowUpDownIcon
+            : sort.direction === "asc"
+              ? ArrowUpIcon
+              : ArrowDownIcon
+
+          return (
+            <Button
+              key={sortKey}
+              variant="ghost"
+              size="sm"
+              className="px-1.5 font-medium"
+              onClick={() => onSort(sortKey)}
+            >
+              {label}
+              <Icon className={cn(!active && "opacity-40")} />
+            </Button>
+          )
+        })}
+      </div>
     </TableHead>
   )
 }
@@ -344,69 +367,51 @@ export function DisciplinaryHistoryTable({
           <TableHeader>
             <TableRow>
               <SortableHead
-                label="Case Ref"
-                sortKey="caseRef"
+                options={[{ label: "Case Ref", sortKey: "caseRef" }]}
                 sort={sort}
                 onSort={handleSort}
               />
               <SortableHead
-                label="Offender"
-                sortKey="driverName"
+                options={[{ label: "Offender", sortKey: "driverName" }]}
                 sort={sort}
                 onSort={handleSort}
               />
               <SortableHead
-                label="ID No"
-                sortKey="employeeNo"
+                options={[{ label: "Fleet ID", sortKey: "fleetId" }]}
                 sort={sort}
                 onSort={handleSort}
               />
               <SortableHead
-                label="Fleet ID"
-                sortKey="fleetId"
-                sort={sort}
-                onSort={handleSort}
-              />
-              <SortableHead
-                label="Penalty"
-                sortKey="penalty"
+                options={[{ label: "Penalty", sortKey: "penalty" }]}
                 sort={sort}
                 onSort={handleSort}
                 align="right"
               />
               <SortableHead
-                label="Generated Date"
-                sortKey="generatedAt"
+                options={DATE_SORT_OPTIONS}
                 sort={sort}
                 onSort={handleSort}
               />
               <SortableHead
-                label="Closed Date"
-                sortKey="closedAt"
+                options={[{ label: "Status", sortKey: "status" }]}
                 sort={sort}
                 onSort={handleSort}
               />
               <SortableHead
-                label="Status"
-                sortKey="status"
+                options={[{ label: "Signed Docs", sortKey: "attachments" }]}
                 sort={sort}
                 onSort={handleSort}
               />
-              <SortableHead
-                label="Signed Docs"
-                sortKey="attachments"
-                sort={sort}
-                onSort={handleSort}
-              />
-              <TableHead>Dispute Note</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
+              <TableHead className={cn("text-right", STICKY_ACTIONS_CLASS)}>
+                Actions
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={11}
+                  colSpan={8}
                   className="h-24 text-center text-muted-foreground"
                 >
                   {cases.length === 0
@@ -420,25 +425,33 @@ export function DisciplinaryHistoryTable({
 
                 return (
                   <TableRow key={caseItem.id}>
-                    <TableCell
-                      className="max-w-48 truncate font-medium"
-                      title={caseItem.caseRef}
-                    >
-                      {caseItem.caseRef}
+                    <TableCell className="max-w-32 min-w-30">
+                      {/* Wraps: the end of the ref is what tells cases apart. */}
+                      <button
+                        type="button"
+                        className="line-clamp-2 max-w-full cursor-pointer rounded-sm text-left wrap-anywhere whitespace-normal font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                        title={caseItem.caseRef}
+                        aria-label={`Open summary for ${caseItem.caseRef}`}
+                        onClick={() => onOpenSummary(caseItem)}
+                      >
+                        {caseItem.caseRef}
+                      </button>
                     </TableCell>
-                    <TableCell
-                      className="max-w-56 truncate"
-                      title={caseItem.driverName}
-                    >
-                      {caseItem.driverName || "—"}
+                    <TableCell className="max-w-36">
+                      <p
+                        className="truncate font-medium"
+                        title={caseItem.driverName}
+                      >
+                        {caseItem.driverName || "—"}
+                      </p>
+                      <p
+                        className="truncate text-xs text-muted-foreground"
+                        title={caseItem.employeeNo}
+                      >
+                        ID: {caseItem.employeeNo || "—"}
+                      </p>
                     </TableCell>
-                    <TableCell
-                      className="max-w-32 truncate"
-                      title={caseItem.employeeNo}
-                    >
-                      {caseItem.employeeNo || "—"}
-                    </TableCell>
-                    <TableCell className="max-w-48">
+                    <TableCell className="max-w-26">
                       <Badge
                         variant="outline"
                         className="max-w-full min-w-0 shrink justify-start"
@@ -450,18 +463,18 @@ export function DisciplinaryHistoryTable({
                       </Badge>
                     </TableCell>
                     <TableCell
-                      className="max-w-40 truncate text-right font-mono tabular-nums"
+                      className="max-w-28 truncate text-right font-mono tabular-nums"
                       title={caseItem.documentPayload.penalty_amount}
                     >
                       {caseItem.documentPayload.penalty_amount || "—"}
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">
-                      {formatCaseDateTime(caseItem.generatedAt)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">
-                      {caseItem.closedAt
-                        ? formatCaseDateTime(caseItem.closedAt)
-                        : "—"}
+                    <TableCell className="text-xs whitespace-nowrap">
+                      <p>Gen: {formatCaseDateTime(caseItem.generatedAt)}</p>
+                      {caseItem.closedAt && (
+                        <p className="text-muted-foreground">
+                          Closed: {formatCaseDateTime(caseItem.closedAt)}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Select
@@ -484,7 +497,7 @@ export function DisciplinaryHistoryTable({
                       >
                         <SelectTrigger
                           size="sm"
-                          className="w-44"
+                          className="w-38 gap-1 pr-1.5 pl-2 text-xs"
                           aria-label={`Status for ${caseItem.caseRef}`}
                         >
                           <SelectValue />
@@ -497,6 +510,14 @@ export function DisciplinaryHistoryTable({
                           ))}
                         </SelectContent>
                       </Select>
+                      {caseItem.disputeNote && (
+                        <p
+                          className="mt-1 line-clamp-2 w-38 text-xs wrap-anywhere whitespace-normal text-muted-foreground"
+                          title={caseItem.disputeNote}
+                        >
+                          {caseItem.disputeNote}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Badge
@@ -517,28 +538,32 @@ export function DisciplinaryHistoryTable({
                         {caseItem.attachments.length}
                       </Badge>
                     </TableCell>
-                    <TableCell className="max-w-64">
-                      {caseItem.disputeNote ? (
-                        <p
-                          className="line-clamp-2 text-xs wrap-anywhere whitespace-normal text-muted-foreground"
-                          title={caseItem.disputeNote}
-                        >
-                          {caseItem.disputeNote}
-                        </p>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1.5">
+                    <TableCell className={STICKY_ACTIONS_CLASS}>
+                      {/* Two fixed rows, so the column stays narrow. */}
+                      <div className="ml-auto grid w-max grid-cols-2 gap-1">
                         <Button
                           variant="outline"
                           size="xs"
+                          className="px-1.5"
                           aria-label={`View summary for ${caseItem.caseRef}`}
                           onClick={() => onOpenSummary(caseItem)}
                         >
                           <EyeIcon />
                           Summary
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className="justify-self-end text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          disabled={pending}
+                          aria-label={`Delete ${caseItem.caseRef}`}
+                          onClick={() => setDeleteTarget(caseItem)}
+                        >
+                          {pending ? (
+                            <Loader2Icon className="animate-spin" />
+                          ) : (
+                            <Trash2Icon />
+                          )}
                         </Button>
                         {(
                           [
@@ -555,6 +580,7 @@ export function DisciplinaryHistoryTable({
                               key={template}
                               variant="outline"
                               size="xs"
+                              className="px-1.5"
                               disabled={downloading}
                               title={`Re-download ${label} (.docx)`}
                               aria-label={`Re-download ${label} (.docx) for ${caseItem.caseRef}`}
@@ -574,20 +600,6 @@ export function DisciplinaryHistoryTable({
                             </Button>
                           )
                         })}
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                          disabled={pending}
-                          aria-label={`Delete ${caseItem.caseRef}`}
-                          onClick={() => setDeleteTarget(caseItem)}
-                        >
-                          {pending ? (
-                            <Loader2Icon className="animate-spin" />
-                          ) : (
-                            <Trash2Icon />
-                          )}
-                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
