@@ -1,6 +1,6 @@
 // Shared `?period=YYYY-MM` handling for the Workshop Analytics daily/weekly
 // spend-pacing charts. Deliberately separate from the Monthly Spend chart
-// (`getYtdAnalytics`), which always shows the full historical trend and
+// (`getYtdAnalytics`), which covers the calendar year in `?year=YYYY` and
 // must never be scoped by this parameter.
 
 export type AnalyticsPeriod = {
@@ -108,4 +108,33 @@ export function analyticsPeriodOptions(
       label: analyticsPeriodLabel(period),
     }
   })
+}
+
+const YEAR_SPAN = 6
+
+// The current year and the five before it, newest first, for the Year
+// selectors. A selected year outside that span is added so it still shows.
+export function analyticsYearOptions(
+  selectedYear: number,
+  currentYear: number = new Date().getFullYear()
+): number[] {
+  const years = Array.from(
+    { length: YEAR_SPAN },
+    (_, index) => currentYear - index
+  )
+  return [...new Set([...years, selectedYear])].sort(
+    (left, right) => right - left
+  )
+}
+
+// Parses the `year` search param, falling back to the current year when it
+// is missing or outside 2000-2100.
+export function parseAnalyticsYear(
+  value: string | string[] | undefined,
+  referenceDate: Date = new Date()
+): number {
+  const year = typeof value === "string" ? Number(value) : NaN
+  return Number.isInteger(year) && year >= 2000 && year <= 2100
+    ? year
+    : referenceDate.getFullYear()
 }

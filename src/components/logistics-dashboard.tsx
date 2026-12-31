@@ -25,6 +25,7 @@ import {
   type TireDamageDriverCount,
   type TireDamagesByFleetType,
 } from "@/actions/logistics"
+import { AnalyticsYearSelect } from "@/components/analytics-year-select"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -99,11 +100,13 @@ import type {
   PenaltyDetail,
   ScorecardClass,
 } from "@/lib/logistics-scoring"
+import type { AnalyticsPeriod } from "@/lib/analytics-period"
 import {
   buildAssetRankingsExportColumns,
   getScorecardClassColor,
   type AssetRankingsExportRow,
 } from "@/lib/asset-rankings-export"
+import { lastSelectableMonth } from "@/lib/logistics-period"
 import {
   SUSPENSION_PENALTY_FAULTS,
   TIRE_PENALTY_CONFIG,
@@ -141,11 +144,10 @@ const MONTH_FULL_NAMES = [
 
 type YtdMonthColumn = { month: number; label: string }
 
-// `endMonth` is the latest *completed* calendar month (see
-// `getLatestCompletedMonth` in `src/lib/iso-date.ts`), computed from
-// today's date on the server. Building the column list from it (rather
-// than a hardcoded Jan–Aug array) keeps the table in sync as new months
-// complete.
+// `endMonth` is the selected month, by default the latest *completed* one (see
+// `parseLogisticsPeriod` in `src/lib/logistics-period.ts`). Building the
+// column list from it (rather than a hardcoded Jan–Aug array) keeps the table
+// in sync as new months complete.
 function buildYtdMonths(endMonth: number): YtdMonthColumn[] {
   return Array.from({ length: endMonth }, (_, index) => ({
     month: index + 1,
@@ -1885,6 +1887,73 @@ function ScoringRules() {
   )
 }
 
+// Syncs `?year=&month=`, which re-runs the Server Component.
+function LogisticsPeriodSelect({
+  year,
+  month,
+  currentPeriod,
+}: {
+  year: number
+  month: number
+  currentPeriod: AnalyticsPeriod
+}) {
+  const router = useRouter()
+
+  function goTo(nextYear: number, nextMonth: number) {
+    const clamped = Math.min(
+      nextMonth,
+      lastSelectableMonth(nextYear, currentPeriod)
+    )
+    router.replace(`/logistics?year=${nextYear}&month=${clamped}`, {
+      scroll: false,
+    })
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5 print:hidden">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
+        <div className="flex min-w-0 flex-col gap-1.5 sm:w-[220px]">
+          <Label htmlFor="logistics-month">Month</Label>
+          <Select
+            value={String(month)}
+            onValueChange={(value) => {
+              if (value && value !== String(month)) goTo(year, Number(value))
+            }}
+          >
+            <SelectTrigger id="logistics-month" className="w-full">
+              <SelectValue placeholder="Month" />
+            </SelectTrigger>
+            <SelectContent>
+              {MONTH_FULL_NAMES.slice(
+                0,
+                lastSelectableMonth(year, currentPeriod)
+              ).map((name, index) => (
+                <SelectItem key={name} value={String(index + 1)}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <AnalyticsYearSelect
+          id="logistics-year"
+          className="sm:w-[140px]"
+          year={year}
+          currentYear={currentPeriod.year}
+          onYearChange={(next) => goTo(next, month)}
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Rankings run from January to the selected month. Tyre damages cover the
+        whole year.
+        {year === currentPeriod.year && month === currentPeriod.month
+          ? " This month is still in progress, so its scores will change."
+          : ""}
+      </p>
+    </div>
+  )
+}
+
 export function LogisticsDashboard({
   data,
   driverCombinedData,
@@ -1894,6 +1963,7 @@ export function LogisticsDashboard({
   tireDamageDrivers,
   year,
   month,
+  currentPeriod,
 }: {
   data: MonthlyYieldScore[]
   driverCombinedData: DriverCombinedYieldScore[]
@@ -1902,8 +1972,10 @@ export function LogisticsDashboard({
   tireDamages: TireDamagesByFleetType
   tireDamageDrivers: TireDamageDriverCount[]
   year: number
-  /** Latest completed calendar month (1-12); also the YTD end month. */
+  /** Selected calendar month (1-12); also the YTD end month. */
   month: number
+  /** Today's month on the server: the newest one that can be selected. */
+  currentPeriod: AnalyticsPeriod
 }) {
   const ytdMonths = useMemo(() => buildYtdMonths(month), [month])
   const periodLabel = useMemo(() => periodLabelFor(year, month), [year, month])
@@ -1913,48 +1985,55 @@ export function LogisticsDashboard({
   )
 
   return (
-    <Tabs defaultValue="matrix" className="gap-6">
-      <TabsList className="h-9 w-full max-w-4xl justify-start overflow-x-auto print:hidden group-data-horizontal/tabs:h-9">
-        <TabsTrigger className="px-3" value="matrix">
-          Yield Matrix (Chart)
-        </TabsTrigger>
-        <TabsTrigger className="px-3" value="rankings">
-          Asset Rankings (Table)
-        </TabsTrigger>
-        <TabsTrigger className="px-3" value="tyre-damages">
-          Tyre Damages
-        </TabsTrigger>
-        <TabsTrigger className="px-3" value="rules">
-          Scoring Rules
-        </TabsTrigger>
-      </TabsList>
-      <TabsContent value="matrix">
-        <YieldMatrix
-          data={data}
-          driverCombinedData={driverCombinedData}
-          periodLabel={periodLabel}
-        />
-      </TabsContent>
-      <TabsContent value="rankings">
-        <AssetRankings
-          motiveData={motiveData}
-          operatorData={operatorData}
-          year={year}
-          ytdMonths={ytdMonths}
-          ytdPeriodLabel={ytdPeriodLabel}
-        />
-      </TabsContent>
-      <TabsContent value="tyre-damages">
-        <TireDamagesCharts
-          trucks={tireDamages.trucks}
-          trailers={tireDamages.trailers}
-          drivers={tireDamageDrivers}
-          year={year}
-        />
-      </TabsContent>
-      <TabsContent value="rules">
-        <ScoringRules />
-      </TabsContent>
-    </Tabs>
+    <div className="flex flex-col gap-6">
+      <LogisticsPeriodSelect
+        year={year}
+        month={month}
+        currentPeriod={currentPeriod}
+      />
+      <Tabs defaultValue="matrix" className="gap-6">
+        <TabsList className="h-9 w-full max-w-4xl justify-start overflow-x-auto print:hidden group-data-horizontal/tabs:h-9">
+          <TabsTrigger className="px-3" value="matrix">
+            Yield Matrix (Chart)
+          </TabsTrigger>
+          <TabsTrigger className="px-3" value="rankings">
+            Asset Rankings (Table)
+          </TabsTrigger>
+          <TabsTrigger className="px-3" value="tyre-damages">
+            Tyre Damages
+          </TabsTrigger>
+          <TabsTrigger className="px-3" value="rules">
+            Scoring Rules
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="matrix">
+          <YieldMatrix
+            data={data}
+            driverCombinedData={driverCombinedData}
+            periodLabel={periodLabel}
+          />
+        </TabsContent>
+        <TabsContent value="rankings">
+          <AssetRankings
+            motiveData={motiveData}
+            operatorData={operatorData}
+            year={year}
+            ytdMonths={ytdMonths}
+            ytdPeriodLabel={ytdPeriodLabel}
+          />
+        </TabsContent>
+        <TabsContent value="tyre-damages">
+          <TireDamagesCharts
+            trucks={tireDamages.trucks}
+            trailers={tireDamages.trailers}
+            drivers={tireDamageDrivers}
+            year={year}
+          />
+        </TabsContent>
+        <TabsContent value="rules">
+          <ScoringRules />
+        </TabsContent>
+      </Tabs>
+    </div>
   )
 }

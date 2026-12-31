@@ -6,19 +6,24 @@ import {
   getTireDamagesByDriver,
 } from "@/actions/logistics"
 import { LogisticsDashboard } from "@/components/logistics-dashboard"
-import { getLatestCompletedMonth } from "@/lib/iso-date"
+import { currentAnalyticsPeriod } from "@/lib/analytics-period"
+import { parseLogisticsPeriod } from "@/lib/logistics-period"
 import {
   calculateMonthlyYieldMatrix,
   calculateMotiveUnitYield,
   calculateOperatorYield,
 } from "@/lib/logistics-scoring"
 
-// This page reports on the most recently completed month, which changes
-// every month. Force dynamic rendering so it's never served from a stale
+// Without `?year=&month=` this page reports on the most recently completed
+// month, which changes every month. Force dynamic rendering so it's never served from a stale
 // static/ISR cache (e.g. one generated back when August was still current).
 export const dynamic = "force-dynamic"
 
-export default async function LogisticsAnalyticsPage() {
+export default async function LogisticsAnalyticsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>
+}) {
   const { userId, sessionClaims } = await auth()
 
   if (!userId) {
@@ -34,7 +39,9 @@ export default async function LogisticsAnalyticsPage() {
     redirect("/")
   }
 
-  const { year, month } = getLatestCompletedMonth()
+  const params = await searchParams
+  const now = new Date()
+  const { year, month } = parseLogisticsPeriod(params.year, params.month, now)
 
   const [yieldMatrix, motiveData, operatorData, tireDamages, tireDamageDrivers] =
     await Promise.all([
@@ -55,6 +62,7 @@ export default async function LogisticsAnalyticsPage() {
       tireDamageDrivers={tireDamageDrivers}
       year={year}
       month={month}
+      currentPeriod={currentAnalyticsPeriod(now)}
     />
   )
 }

@@ -20,7 +20,7 @@ export default function AnalyticsAssetsTableError({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>This page couldn't load</CardTitle>
+        <CardTitle>This page couldn&apos;t load</CardTitle>
         <CardDescription>
           The Master Costings Table failed to render.
         </CardDescription>

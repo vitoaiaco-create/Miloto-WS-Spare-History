@@ -136,6 +136,9 @@ export function masterCostingsCategoryColumns(
   return orderSubEquipmentCategories(totals)
 }
 
+// Both search strings always spell the year out: a link without one means
+// "whatever year it is now", which changes on 1 January (and at a different
+// moment on the server than in the browser).
 export function assetComparisonSearchString({
   fleet,
   view,
@@ -148,26 +151,20 @@ export function assetComparisonSearchString({
   month?: number
 }) {
   const params = new URLSearchParams()
-  const currentYear = new Date().getFullYear()
 
   if (fleet !== "trucks") params.set("fleet", fleet)
   if (view !== undefined && view !== "top20") params.set("view", view)
-  if (year !== currentYear) params.set("year", String(year))
+  params.set("year", String(year))
   if (month !== undefined) params.set("month", String(month))
 
-  const query = params.toString()
-  return query ? `?${query}` : ""
+  return `?${params.toString()}`
 }
 
 export function assetDetailSearchString(year: number, month?: number) {
-  const params = new URLSearchParams()
-  const currentYear = new Date().getFullYear()
-
-  if (year !== currentYear) params.set("year", String(year))
+  const params = new URLSearchParams({ year: String(year) })
   if (month !== undefined) params.set("month", String(month))
 
-  const query = params.toString()
-  return query ? `?${query}` : ""
+  return `?${params.toString()}`
 }
 
 function fleetUnitNumber(

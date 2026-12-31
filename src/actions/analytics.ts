@@ -29,7 +29,7 @@ import {
   buildSubEquipmentSummaryRows,
   groupLinesBySubEquipment,
   periodLabel,
-  priorPeriod,
+  priorPeriodRange,
   roundUsd,
   sharePercentage,
   sortDrilldownLines,
@@ -40,6 +40,16 @@ import {
   type SubEquipmentSpendRow,
   type SubEquipmentSummaryRow,
 } from "@/lib/analytics-sub-equipment"
+import {
+  BENCHMARK_YEAR,
+  benchmarkMonthAverages,
+  benchmarkPacingAverages,
+  buildMonthlyPoints,
+  completedMonthAverages,
+  ytdPacingAverages,
+  type MonthlyCostPoint,
+  type MonthlyTotals,
+} from "@/lib/analytics-averages"
 import { trailerIdentityFilter } from "@/lib/fleet-identity"
 import { toCanonicalFleetNumber } from "@/lib/spreadsheet"
 
@@ -104,33 +114,6 @@ function weekOfMonth(day: number) {
   return Math.ceil(day / 7)
 }
 
-// Calendar days from 1 Jan through the last day of the previous month.
-// January has no completed YTD months, so the baseline is 0.
-function ytdElapsedDaysExcludingCurrentMonth(year: number, month: number) {
-  if (month <= 1) return 0
-
-  let days = 0
-  for (let calendarMonth = 1; calendarMonth < month; calendarMonth++) {
-    days += daysInCalendarMonth(year, calendarMonth)
-  }
-  return days
-}
-
-const MONTH_LABELS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-] as const
-
 const getYtdAnalyticsSchema = z.object({
   year: z.number({ error: "Year is required" }).int().min(2000).max(2100),
   fleetType: z.enum(["combined", "motive", "towed"]),
@@ -140,37 +123,16 @@ type GetYtdAnalyticsInput = z.infer<typeof getYtdAnalyticsSchema>
 
 export type AnalyticsFleetType = GetYtdAnalyticsInput["fleetType"]
 
-export type YtdAnalyticsPoint = {
-  month: string
-  totalUsd: number
-  totalKm: number
-  cpk: number
-}
+export type YtdAnalyticsPoint = MonthlyCostPoint
 
+// `baseline2026*` are full-year 2026 averages, null when 2026 has no data or
+// is itself the selected year.
 export type YtdAnalytics = {
   months: YtdAnalyticsPoint[]
   avgTotalUsd: number | null
   avgCpk: number | null
-}
-
-function average(values: number[]) {
-  if (values.length === 0) return null
-  return values.reduce((sum, value) => sum + value, 0) / values.length
-}
-
-// A month is completed only after it has fully elapsed. The in-progress
-// calendar month (and any future months) are excluded from MoM averages.
-function isCompletedCalendarMonth(
-  year: number,
-  month: number,
-  now: Date
-) {
-  const currentYear = now.getFullYear()
-  const currentMonth = now.getMonth() + 1
-
-  if (year < currentYear) return true
-  if (year > currentYear) return false
-  return month < currentMonth
+  baseline2026AvgTotalUsd: number | null
+  baseline2026AvgCpk: number | null
 }
 
 function toNumber(value: string | number | null | undefined) {
@@ -275,26 +237,12 @@ export async function upsertMonthlyFleetKm(
   return row
 }
 
-// Year-to-date spend vs cost-per-km for Workshop Analytics. KM totals are
-// fleet-wide (one `monthly_fleet_km` row per calendar month); USD is
-// filtered to motive/towed when requested.
-export async function getYtdAnalytics(
+// One calendar year of USD spend and fleet KM, keyed by month number.
+async function queryMonthlyTotals(
   year: number,
   fleetType: AnalyticsFleetType
-): Promise<YtdAnalytics> {
-  await requireWorkshopAnalyticsAccess()
-
-  const data = getYtdAnalyticsSchema.parse({ year, fleetType })
-  const yearStart = `${data.year}-01-01`
-  const yearEnd = `${data.year}-12-31`
-  const fleetKmYearEnd = `${data.year}-12-01`
+): Promise<MonthlyTotals> {
   const monthExpr = sql`extract(month from ${mechanicalSparesTable.outwardDate})`
-  const identityFilter = fleetTypeFilter(data.fleetType)
-  const spendInYear = between(
-    mechanicalSparesTable.outwardDate,
-    yearStart,
-    yearEnd
-  )
 
   const [spendRows, kmRows] = await Promise.all([
     db
@@ -308,7 +256,7 @@ export async function getYtdAnalytics(
         eq(mechanicalSparesTable.assetId, assetsTable.id)
       )
       .where(
-        identityFilter ? and(spendInYear, identityFilter) : spendInYear
+        combineFilters([spendDateFilter(year), fleetTypeFilter(fleetType)])
       )
       .groupBy(monthExpr)
       .orderBy(monthExpr),
@@ -319,41 +267,52 @@ export async function getYtdAnalytics(
       })
       .from(monthlyFleetKmTable)
       .where(
-        between(monthlyFleetKmTable.monthYear, yearStart, fleetKmYearEnd)
+        between(
+          monthlyFleetKmTable.monthYear,
+          toFirstOfMonthIso(year, 1),
+          toFirstOfMonthIso(year, 12)
+        )
       ),
   ])
 
-  const usdByMonth = new Map<number, number>()
-  for (const row of spendRows) {
-    usdByMonth.set(row.month, toNumber(row.totalUsd))
+  return {
+    usdByMonth: new Map(
+      spendRows.map((row) => [row.month, toNumber(row.totalUsd)])
+    ),
+    kmByMonth: new Map(
+      kmRows.map((row) => [monthNumberFromIsoDate(row.monthYear), row.totalKm])
+    ),
   }
+}
 
-  const kmByMonth = new Map<number, number>()
-  for (const row of kmRows) {
-    kmByMonth.set(monthNumberFromIsoDate(row.monthYear), row.totalKm)
-  }
+// Monthly spend vs cost-per-km for one calendar year, plus the 2026
+// benchmark. KM totals are fleet-wide (one `monthly_fleet_km` row per
+// calendar month); USD is filtered to motive/towed when requested.
+export async function getYtdAnalytics(
+  year: number,
+  fleetType: AnalyticsFleetType
+): Promise<YtdAnalytics> {
+  await requireWorkshopAnalyticsAccess()
 
-  const months = MONTH_LABELS.map((month, index) => {
-    const totalUsd = usdByMonth.get(index + 1) ?? 0
-    const totalKm = kmByMonth.get(index + 1) ?? 0
-
-    return {
-      month,
-      totalUsd,
-      totalKm,
-      cpk: totalKm > 0 ? totalUsd / totalKm : 0,
-    }
-  })
+  const data = getYtdAnalyticsSchema.parse({ year, fleetType })
+  const [totals, benchmarkTotals] = await Promise.all([
+    queryMonthlyTotals(data.year, data.fleetType),
+    data.year === BENCHMARK_YEAR
+      ? null
+      : queryMonthlyTotals(BENCHMARK_YEAR, data.fleetType),
+  ])
 
   const now = new Date()
-  const completedMonths = months.filter((_, index) =>
-    isCompletedCalendarMonth(data.year, index + 1, now)
-  )
+  const months = buildMonthlyPoints(data.year, totals, now)
+  const benchmark = benchmarkTotals
+    ? benchmarkMonthAverages(benchmarkTotals)
+    : null
 
   return {
     months,
-    avgTotalUsd: average(completedMonths.map((point) => point.totalUsd)),
-    avgCpk: average(completedMonths.map((point) => point.cpk)),
+    ...completedMonthAverages(data.year, months, now),
+    baseline2026AvgTotalUsd: benchmark?.avgTotalUsd ?? null,
+    baseline2026AvgCpk: benchmark?.avgCpk ?? null,
   }
 }
 
@@ -370,7 +329,7 @@ const getSpendPacingSchema = z.object({
 // The calendar month to pace against. Defaults to the current month when
 // omitted — see the `period` search param on the Financials page, which
 // drives the Daily/Weekly pacing charts only (never the Monthly Spend
-// chart, which stays on `getYtdAnalytics` and always shows the full year).
+// chart, which stays on `getYtdAnalytics` and follows the `year` param).
 export type SpendPacingPeriod = {
   year: number
   month: number
@@ -389,8 +348,12 @@ export type WeeklyPacingPoint = {
 export type SpendPacing = {
   dailyPacing: DailyPacingPoint[]
   weeklyPacing: WeeklyPacingPoint[]
-  historicalDailyAvg: number
-  historicalWeeklyAvg: number
+  /** Null in January: no earlier days that year to average. */
+  historicalDailyAvg: number | null
+  historicalWeeklyAvg: number | null
+  /** Full-year 2026 run-rate; null without 2026 spend or in a 2026 month. */
+  baseline2026DailyAvg: number | null
+  baseline2026WeeklyAvg: number | null
 }
 
 function spendByIsoDate(
@@ -406,8 +369,10 @@ function spendByIsoDate(
 // Selected-month spend vs a single YTD run-rate. Historical daily/weekly
 // averages are total year-to-date spend (strictly excluding the selected
 // calendar month) divided by elapsed YTD days and weeks. Week 1 is days
-// 1–7, week 2 is 8–14, and so on. `period` defaults to the current month
-// and is clamped to it if a future month is ever passed in.
+// 1–7, week 2 is 8–14, and so on. The 2026 averages are that year's full
+// spend over its 365 days, so January has a benchmark too. `period`
+// defaults to the current month and is clamped to it if a future month is
+// ever passed in.
 export async function getSpendPacing(
   fleetType: AnalyticsFleetType,
   period?: SpendPacingPeriod
@@ -443,10 +408,7 @@ export async function getSpendPacing(
     throw new Error("YTD date filter is required")
   }
 
-  const elapsedDays = ytdElapsedDaysExcludingCurrentMonth(year, month)
-  const elapsedWeeks = elapsedDays / 7
-
-  const [totalYtdSpend, currentRows] = await Promise.all([
+  const [totalYtdSpend, currentRows, benchmarkSpend] = await Promise.all([
     querySpendTotal(data.fleetType, ytdBeforeCurrentMonth),
     querySpendByOutwardDate(
       data.fleetType,
@@ -456,12 +418,13 @@ export async function getSpendPacing(
         currentMonthEnd
       )
     ),
+    year === BENCHMARK_YEAR
+      ? 0
+      : querySpendTotal(data.fleetType, spendDateFilter(BENCHMARK_YEAR)),
   ])
 
-  const historicalDailyAvg =
-    elapsedDays > 0 ? totalYtdSpend / elapsedDays : 0
-  const historicalWeeklyAvg =
-    elapsedWeeks > 0 ? totalYtdSpend / elapsedWeeks : 0
+  const ytdAverages = ytdPacingAverages(year, month, totalYtdSpend)
+  const benchmarkAverages = benchmarkPacingAverages(benchmarkSpend)
 
   const currentByDay = new Map<number, number>()
   for (const [isoDate, totalUsd] of spendByIsoDate(currentRows)) {
@@ -501,8 +464,10 @@ export async function getSpendPacing(
   return {
     dailyPacing,
     weeklyPacing,
-    historicalDailyAvg,
-    historicalWeeklyAvg,
+    historicalDailyAvg: ytdAverages.daily,
+    historicalWeeklyAvg: ytdAverages.weekly,
+    baseline2026DailyAvg: benchmarkAverages.daily,
+    baseline2026WeeklyAvg: benchmarkAverages.weekly,
   }
 }
 
@@ -812,6 +777,8 @@ const getSubEquipmentSummarySchema = z.object({
 export type SubEquipmentSummary = {
   totalUsd: number
   priorPeriodTotalUsd: number
+  /** True when the prior period is last year up to today's date. */
+  priorIsSamePeriodLastYear: boolean
   activeUnits: number
   avgPerUnit: number
   topSubEquipment: string | null
@@ -830,7 +797,7 @@ export async function getSubEquipmentSummary(input: {
 
   const data = getSubEquipmentSummarySchema.parse(input)
   const identityFilter = fleetTypeFilter(data.fleetType)
-  const prior = priorPeriod(data.year, data.month)
+  const prior = priorPeriodRange(data.year, data.month)
   const subEquipmentKey = subEquipmentKeyExpr()
 
   const [spendRows, priorRows] = await Promise.all([
@@ -866,7 +833,11 @@ export async function getSubEquipmentSummary(input: {
       )
       .where(
         combineFilters([
-          spendDateFilter(prior.year, prior.month),
+          between(
+            mechanicalSparesTable.outwardDate,
+            prior.startDate,
+            prior.endDate
+          ),
           identityFilter,
           hasSubEquipmentFilter(),
         ])
@@ -899,6 +870,7 @@ export async function getSubEquipmentSummary(input: {
   return {
     totalUsd,
     priorPeriodTotalUsd: sumUsd(priorTotals.values()),
+    priorIsSamePeriodLastYear: prior.isSamePeriodLastYear,
     activeUnits,
     avgPerUnit: activeUnits > 0 ? totalUsd / activeUnits : 0,
     topSubEquipment: rows[0]?.subEquipment ?? null,

@@ -6,13 +6,12 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Label as RechartsLabel,
-  ReferenceLine,
   XAxis,
   YAxis,
 } from "recharts"
 
 import type { FleetAssetCosting } from "@/actions/analytics"
+import { AnalyticsAverageLines } from "@/components/analytics-average-lines"
 import {
   Card,
   CardAction,
@@ -110,11 +109,13 @@ function SpendBarChart({
   data,
   average,
   averageLabel,
+  benchmark,
   emptyMessage,
 }: {
   data: Array<{ assetId: string; totalUsd: number; href: string }>
   average: number
   averageLabel: string
+  benchmark: number | null
   emptyMessage: string
 }) {
   const router = useRouter()
@@ -191,19 +192,14 @@ function SpendBarChart({
               />
             }
           />
-          <ReferenceLine
-            y={average}
-            stroke="var(--color-totalUsd)"
-            strokeDasharray="6 4"
-            ifOverflow="extendDomain"
-          >
-            <RechartsLabel
-              value={averageLabel}
-              position="insideTopRight"
-              fill="var(--muted-foreground)"
-              fontSize={12}
-            />
-          </ReferenceLine>
+          <AnalyticsAverageLines
+            average={average}
+            averageLabel={averageLabel}
+            color="var(--color-totalUsd)"
+            labelColor="var(--muted-foreground)"
+            benchmark={benchmark}
+            formatValue={formatUsdAxis}
+          />
           <Bar
             dataKey="totalUsd"
             fill="var(--color-totalUsd)"
@@ -222,10 +218,15 @@ export function AssetComparisonCharts({
   assets,
   fleetOverallAverage,
   subEquipmentAverages,
+  baseline2026OverallAverage,
+  baseline2026SubEquipmentAverages,
 }: {
   assets: AssetComparisonPoint[]
   fleetOverallAverage: number
   subEquipmentAverages: Record<string, number>
+  /** 2026 per-asset averages; null / empty unless a later year is selected. */
+  baseline2026OverallAverage: number | null
+  baseline2026SubEquipmentAverages: Record<string, number>
 }) {
   const categories = useMemo(
     () => subEquipmentOptions(assets, subEquipmentAverages),
@@ -233,11 +234,14 @@ export function AssetComparisonCharts({
   )
   const overallChartRef = useRef<HTMLDivElement>(null)
   const subEqChartRef = useRef<HTMLDivElement>(null)
-  const [selectedCategory, setSelectedCategory] = useState(
-    categories.find((category) => category.toUpperCase() === "ENGINE") ??
+  const [pickedCategory, setPickedCategory] = useState("")
+  // The categories change with the year, month and fleet, so a pick that is
+  // not in the current list falls back to the default.
+  const selectedCategory = categories.includes(pickedCategory)
+    ? pickedCategory
+    : (categories.find((category) => category.toUpperCase() === "ENGINE") ??
       categories[0] ??
-      ""
-  )
+      "")
   const categoryAverage = subEquipmentAverages[selectedCategory] ?? 0
   const subEquipmentData = assets.map((asset) => ({
     assetId: asset.assetId,
@@ -266,7 +270,8 @@ export function AssetComparisonCharts({
               <SpendBarChart
                 data={assets}
                 average={fleetOverallAverage}
-                averageLabel={`Fleet avg ${formatUsdAxis(fleetOverallAverage)}`}
+                averageLabel="Fleet avg"
+                benchmark={baseline2026OverallAverage}
                 emptyMessage="No asset spend to chart for this view."
               />
             </div>
@@ -290,7 +295,7 @@ export function AssetComparisonCharts({
               <Select
                 value={selectedCategory}
                 onValueChange={(value) => {
-                  if (value) setSelectedCategory(value)
+                  if (value) setPickedCategory(value)
                 }}
               >
                 <SelectTrigger
@@ -321,7 +326,10 @@ export function AssetComparisonCharts({
               <SpendBarChart
                 data={subEquipmentData}
                 average={categoryAverage}
-                averageLabel={`${selectedCategory} avg ${formatUsdAxis(categoryAverage)}`}
+                averageLabel={`${selectedCategory} avg`}
+                benchmark={
+                  baseline2026SubEquipmentAverages[selectedCategory] ?? null
+                }
                 emptyMessage="No sub-equipment spend to chart for this view."
               />
             </div>

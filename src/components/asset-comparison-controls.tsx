@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation"
 
+import { AnalyticsYearSelect } from "@/components/analytics-year-select"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -38,13 +39,14 @@ export function AssetComparisonControls({
   function goTo(next: {
     fleet?: AssetComparisonFleet
     view?: AssetComparisonView
+    year?: number
     month?: number | undefined
   }) {
     router.replace(
       `/analytics/assets${assetComparisonSearchString({
         fleet: next.fleet ?? fleet,
         view: next.view ?? view,
-        year,
+        year: next.year ?? year,
         month: "month" in next ? next.month : month,
       })}`,
       { scroll: false }
@@ -91,6 +93,13 @@ export function AssetComparisonControls({
           </SelectContent>
         </Select>
       </div>
+
+      <AnalyticsYearSelect
+        id="asset-comparison-year"
+        className="lg:w-[140px]"
+        year={year}
+        onYearChange={(next) => goTo({ year: next })}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <Label htmlFor="asset-comparison-month">Timeframe</Label>

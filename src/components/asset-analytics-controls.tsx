@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation"
 
 import type { ActiveAsset } from "@/actions/analytics"
-import { toCanonicalFleetNumber } from "@/lib/spreadsheet"
+import { AnalyticsYearSelect } from "@/components/analytics-year-select"
 import { Button } from "@/components/ui/button"
 import {
   Combobox,
@@ -23,6 +23,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { assetDetailSearchString } from "@/lib/asset-comparison"
+import { toCanonicalFleetNumber } from "@/lib/spreadsheet"
 
 const MONTH_OPTIONS = [
   { value: "ytd", label: "Full Year YTD" },
@@ -39,17 +41,6 @@ const MONTH_OPTIONS = [
   { value: "11", label: "November" },
   { value: "12", label: "December" },
 ] as const
-
-function assetSearchString(year: number, month?: number) {
-  const params = new URLSearchParams()
-  const currentYear = new Date().getFullYear()
-
-  if (year !== currentYear) params.set("year", String(year))
-  if (month !== undefined) params.set("month", String(month))
-
-  const query = params.toString()
-  return query ? `?${query}` : ""
-}
 
 export function AssetAnalyticsControls({
   assets,
@@ -75,7 +66,7 @@ export function AssetAnalyticsControls({
 
   function goToAsset(nextAssetId: string) {
     router.push(
-      `/analytics/assets/${encodeURIComponent(nextAssetId)}${assetSearchString(year, month)}`
+      `/analytics/assets/${encodeURIComponent(nextAssetId)}${assetDetailSearchString(year, month)}`
     )
   }
 
@@ -93,16 +84,20 @@ export function AssetAnalyticsControls({
     goToAsset(asset.name)
   }
 
+  function goToPeriod(nextYear: number, nextMonth?: number) {
+    router.replace(
+      `/analytics/assets/${encodeURIComponent(assetId)}${assetDetailSearchString(nextYear, nextMonth)}`,
+      { scroll: false }
+    )
+  }
+
   function onMonthChange(value: string | null) {
     if (!value) return
 
     const nextMonth =
       value === "ytd" ? undefined : Number(value)
 
-    router.replace(
-      `/analytics/assets/${encodeURIComponent(assetId)}${assetSearchString(year, nextMonth)}`,
-      { scroll: false }
-    )
+    goToPeriod(year, nextMonth)
   }
 
   return (
@@ -141,6 +136,13 @@ export function AssetAnalyticsControls({
           </ComboboxContent>
         </Combobox>
       </div>
+
+      <AnalyticsYearSelect
+        id="asset-analytics-year"
+        className="sm:w-[140px]"
+        year={year}
+        onYearChange={(next) => goToPeriod(next, month)}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <Label htmlFor="asset-analytics-month">Timeframe</Label>

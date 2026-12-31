@@ -9,31 +9,39 @@ type NavTab = {
   id: string
   label: string
   href: string
-  // Costings views share `year` / `month` / `fleet`, so switching between
-  // them keeps the selected period and fleet.
-  keepsPeriod?: boolean
+  // Search params this view understands. They are carried over from the
+  // current view, so switching tabs keeps the selected year (and, between the
+  // costings views, the month and fleet).
+  carries?: readonly string[]
   adminOnly?: boolean
 }
 
+const COSTINGS_PARAMS = ["year", "month", "fleet"] as const
+
 const NAV_TABS: readonly NavTab[] = [
-  { id: "financials", label: "Financials", href: "/analytics/financials" },
+  {
+    id: "financials",
+    label: "Financials",
+    href: "/analytics/financials",
+    carries: ["year"],
+  },
   {
     id: "sub-equipment",
     label: "Sub-Equipment",
     href: "/analytics/sub-equipment",
-    keepsPeriod: true,
+    carries: COSTINGS_PARAMS,
   },
   {
     id: "assets",
     label: "Asset Comparison",
     href: "/analytics/assets",
-    keepsPeriod: true,
+    carries: COSTINGS_PARAMS,
   },
   {
     id: "table",
     label: "Master Costings",
     href: "/analytics/assets/table",
-    keepsPeriod: true,
+    carries: COSTINGS_PARAMS,
   },
   {
     id: "event-compliance",
@@ -43,8 +51,6 @@ const NAV_TABS: readonly NavTab[] = [
   },
   { id: "settings", label: "Settings", href: "/analytics/settings" },
 ]
-
-const PERIOD_PARAMS = ["year", "month", "fleet"] as const
 
 function activeTabId(segments: string[]) {
   const [section, child] = segments
@@ -64,16 +70,18 @@ export function AnalyticsNav({
   const activeId = activeTabId(segments)
   const activeTab = NAV_TABS.find((tab) => tab.id === activeId)
 
-  const periodQuery = (() => {
-    if (!activeTab?.keepsPeriod) return ""
+  // Settings also has a `month` param, in another format, so nothing is
+  // carried out of a view that does not take part.
+  function hrefFor(tab: NavTab) {
+    if (!activeTab?.carries || !tab.carries) return tab.href
     const params = new URLSearchParams()
-    for (const key of PERIOD_PARAMS) {
+    for (const key of tab.carries) {
       const value = searchParams.get(key)
       if (value) params.set(key, value)
     }
     const query = params.toString()
-    return query ? `?${query}` : ""
-  })()
+    return query ? `${tab.href}?${query}` : tab.href
+  }
 
   return (
     <nav
@@ -89,7 +97,7 @@ export function AnalyticsNav({
           return (
             <li key={tab.id}>
               <Link
-                href={tab.keepsPeriod ? `${tab.href}${periodQuery}` : tab.href}
+                href={hrefFor(tab)}
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
                   "inline-flex h-9 items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors",

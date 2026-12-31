@@ -1,11 +1,10 @@
 "use client"
 
-import { useEffect, useId, useRef, useState } from "react"
+import { useId, useRef, useState } from "react"
 import {
   Area,
   AreaChart,
   CartesianGrid,
-  Label as RechartsLabel,
   Line,
   LineChart,
   ReferenceDot,
@@ -15,6 +14,7 @@ import {
 } from "recharts"
 
 import type { SpendPacing } from "@/actions/analytics"
+import { AnalyticsAverageLines } from "@/components/analytics-average-lines"
 import {
   Card,
   CardContent,
@@ -32,6 +32,7 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart"
 import { Slider } from "@/components/ui/slider"
+import { BENCHMARK_YEAR } from "@/lib/analytics-averages"
 import { analyticsPeriodLabel, type AnalyticsPeriod } from "@/lib/analytics-period"
 
 function buildChartConfig(periodLabel: string) {
@@ -71,11 +72,28 @@ function formatDailyDate(period: AnalyticsPeriod, day: number) {
   )
 }
 
+// Names only the averages that are actually drawn.
+function comparisonText(
+  unit: "daily" | "weekly",
+  ytdAvg: number | null,
+  benchmarkAvg: number | null
+) {
+  const averages = [
+    ytdAvg !== null ? "year-to-date" : null,
+    benchmarkAvg !== null ? String(BENCHMARK_YEAR) : null,
+  ].filter((name) => name !== null)
+
+  if (averages.length === 0) return ""
+  return ` versus the ${averages.join(" and ")} ${unit} average${averages.length > 1 ? "s" : ""}`
+}
+
 export function SpendPacingDashboard({
   dailyPacing,
   weeklyPacing,
   historicalDailyAvg,
   historicalWeeklyAvg,
+  baseline2026DailyAvg,
+  baseline2026WeeklyAvg,
   period,
 }: SpendPacing & { period: AnalyticsPeriod }) {
   const fillId = `spend-pacing-actual-${useId().replace(/:/g, "")}`
@@ -89,18 +107,14 @@ export function SpendPacingDashboard({
   const activeData =
     activeIndex !== null ? (dailyPacing[activeIndex] ?? null) : null
 
-  useEffect(() => {
-    setActiveIndex(dailyPacing.length > 0 ? dailyPacing.length - 1 : null)
-  }, [dailyPacing.length, period.year, period.month])
-
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <Card>
         <CardHeader>
           <CardTitle>Daily spend pacing</CardTitle>
           <CardDescription>
-            {periodLabel}&apos;s daily spend versus the year-to-date daily
-            average
+            {periodLabel}&apos;s daily spend
+            {comparisonText("daily", historicalDailyAvg, baseline2026DailyAvg)}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -210,21 +224,14 @@ export function SpendPacingDashboard({
                       }
                     />
                     <ChartLegend content={<ChartLegendContent />} />
-                    <ReferenceLine
-                      y={historicalDailyAvg}
-                      stroke="var(--color-target)"
+                    <AnalyticsAverageLines
+                      average={historicalDailyAvg}
+                      averageLabel="YTD avg"
+                      color="var(--color-target)"
                       strokeWidth={2}
-                      strokeDasharray="6 4"
-                      ifOverflow="extendDomain"
-                    >
-                      <RechartsLabel
-                        value={`YTD avg ${formatUsdAxis(historicalDailyAvg)}`}
-                        position="insideTopRight"
-                        fill="var(--color-target)"
-                        fontSize={12}
-                        fontWeight={600}
-                      />
-                    </ReferenceLine>
+                      benchmark={baseline2026DailyAvg}
+                      formatValue={formatUsdAxis}
+                    />
                     <Area
                       dataKey="actual"
                       type="monotone"
@@ -260,8 +267,8 @@ export function SpendPacingDashboard({
         <CardHeader>
           <CardTitle>Weekly spend pacing</CardTitle>
           <CardDescription>
-            {periodLabel}&apos;s weekly spend versus the year-to-date weekly
-            average
+            {periodLabel}&apos;s weekly spend
+            {comparisonText("weekly", historicalWeeklyAvg, baseline2026WeeklyAvg)}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -313,21 +320,14 @@ export function SpendPacingDashboard({
                       }
                     />
                     <ChartLegend content={<ChartLegendContent />} />
-                    <ReferenceLine
-                      y={historicalWeeklyAvg}
-                      stroke="var(--color-target)"
+                    <AnalyticsAverageLines
+                      average={historicalWeeklyAvg}
+                      averageLabel="YTD avg"
+                      color="var(--color-target)"
                       strokeWidth={2}
-                      strokeDasharray="6 4"
-                      ifOverflow="extendDomain"
-                    >
-                      <RechartsLabel
-                        value={`YTD avg ${formatUsdAxis(historicalWeeklyAvg)}`}
-                        position="insideTopRight"
-                        fill="var(--color-target)"
-                        fontSize={12}
-                        fontWeight={600}
-                      />
-                    </ReferenceLine>
+                      benchmark={baseline2026WeeklyAvg}
+                      formatValue={formatUsdAxis}
+                    />
                     <Line
                       dataKey="actual"
                       type="monotone"

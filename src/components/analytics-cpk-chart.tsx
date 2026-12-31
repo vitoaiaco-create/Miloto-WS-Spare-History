@@ -3,14 +3,13 @@
 import { useId, useRef, useState, type CSSProperties } from "react"
 import {
   CartesianGrid,
-  Label as RechartsLabel,
   Line,
   LineChart,
-  ReferenceLine,
   XAxis,
   YAxis,
 } from "recharts"
 
+import { AnalyticsAverageLines } from "@/components/analytics-average-lines"
 import {
   Card,
   CardAction,
@@ -32,8 +31,8 @@ import { cn } from "@/lib/utils"
 
 export type AnalyticsCpkPoint = {
   month: string
-  totalUsd: number
-  cpk: number
+  totalUsd: number | null
+  cpk: number | null
 }
 
 type ChartMetric = "totalUsd" | "cpk"
@@ -74,6 +73,7 @@ function formatAxisValue(metric: ChartMetric, value: number) {
 }
 
 function formatTooltipValue(metric: ChartMetric, value: unknown) {
+  if (value === null || value === undefined) return "—"
   const numeric = typeof value === "number" ? value : Number(value)
   if (!Number.isFinite(numeric)) return "—"
 
@@ -81,19 +81,26 @@ function formatTooltipValue(metric: ChartMetric, value: unknown) {
 }
 
 export function AnalyticsCpkChart({
+  year,
   data,
   avgTotalUsd,
   avgCpk,
+  baseline2026AvgTotalUsd,
+  baseline2026AvgCpk,
 }: {
+  year: number
   data: AnalyticsCpkPoint[]
   avgTotalUsd: number | null
   avgCpk: number | null
+  baseline2026AvgTotalUsd: number | null
+  baseline2026AvgCpk: number | null
 }) {
   const switchId = useId()
   const chartRef = useRef<HTMLDivElement>(null)
   const [metric, setMetric] = useState<ChartMetric>("totalUsd")
   const isCpk = metric === "cpk"
   const average = isCpk ? avgCpk : avgTotalUsd
+  const benchmark = isCpk ? baseline2026AvgCpk : baseline2026AvgTotalUsd
 
   return (
     <Card>
@@ -101,8 +108,8 @@ export function AnalyticsCpkChart({
         <CardTitle>{isCpk ? "Cost per km" : "Monthly spend"}</CardTitle>
         <CardDescription>
           {isCpk
-            ? "Month-on-month workshop cost per kilometre"
-            : "Month-on-month workshop spend in USD"}
+            ? `Month-on-month workshop cost per kilometre, ${year}`
+            : `Month-on-month workshop spend in USD, ${year}`}
         </CardDescription>
         <CardAction>
           <div className="flex items-center gap-2">
@@ -204,20 +211,14 @@ export function AnalyticsCpkChart({
                       />
                     }
                   />
-                  {average != null ? (
-                    <ReferenceLine
-                      y={average}
-                      stroke={`var(--color-${metric})`}
-                      strokeDasharray="3 3"
-                    >
-                      <RechartsLabel
-                        value={`Avg ${formatAxisValue(metric, average)}`}
-                        position="insideTopRight"
-                        fill="var(--muted-foreground)"
-                        fontSize={12}
-                      />
-                    </ReferenceLine>
-                  ) : null}
+                  <AnalyticsAverageLines
+                    average={average}
+                    averageLabel="YTD avg"
+                    color={`var(--color-${metric})`}
+                    labelColor="var(--muted-foreground)"
+                    benchmark={benchmark}
+                    formatValue={(value) => formatAxisValue(metric, value)}
+                  />
                   <Line
                     key={metric}
                     dataKey={metric}

@@ -5,6 +5,10 @@ import { getFleetAssetCostings } from "@/actions/analytics"
 import { AssetComparisonCharts } from "@/components/asset-comparison-charts"
 import { AssetComparisonControls } from "@/components/asset-comparison-controls"
 import {
+  BENCHMARK_YEAR,
+  benchmarkAssetAverages,
+} from "@/lib/analytics-averages"
+import {
   assetDetailSearchString,
   filterAssetsForView,
   fleetTypeFromComparisonFleet,
@@ -65,11 +69,18 @@ export default async function AnalyticsAssetsIndexPage({
   const view = parseAssetComparisonView(
     toSearchString(resolvedSearchParams.view)
   )
-  const costings = await getFleetAssetCostings(
-    year,
-    fleetTypeFromComparisonFleet(fleet),
-    month
-  )
+  const fleetType = fleetTypeFromComparisonFleet(fleet)
+  // Later years are also compared with the full-year 2026 averages.
+  const [costings, benchmarkCostings] = await Promise.all([
+    getFleetAssetCostings(year, fleetType, month),
+    year > BENCHMARK_YEAR
+      ? getFleetAssetCostings(BENCHMARK_YEAR, fleetType)
+      : null,
+  ])
+  const benchmark =
+    benchmarkCostings && !Array.isArray(benchmarkCostings)
+      ? benchmarkAssetAverages(benchmarkCostings, month)
+      : null
   const costingAssets = Array.isArray(costings) ? costings : costings.assets
   const fleetOverallAverage = Array.isArray(costings)
     ? 0
@@ -99,6 +110,8 @@ export default async function AnalyticsAssetsIndexPage({
         assets={assets}
         fleetOverallAverage={fleetOverallAverage}
         subEquipmentAverages={subEquipmentAverages}
+        baseline2026OverallAverage={benchmark?.overall ?? null}
+        baseline2026SubEquipmentAverages={benchmark?.bySubEquipment ?? {}}
       />
     </div>
   )

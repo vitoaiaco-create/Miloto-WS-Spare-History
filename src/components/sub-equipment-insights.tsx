@@ -18,6 +18,7 @@ import type {
   SubEquipmentSummary,
 } from "@/actions/analytics"
 import { AnalyticsSparesDrilldownDialog } from "@/components/analytics-spares-drilldown-dialog"
+import { AnalyticsYearSelect } from "@/components/analytics-year-select"
 import {
   Card,
   CardAction,
@@ -218,8 +219,6 @@ function SubEquipmentDonut({
     </div>
   )
 }
-const YEAR_SPAN = 6
-
 const chartConfig = {
   totalUsd: { label: "Spend", color: "var(--chart-1)" },
 } satisfies ChartConfig
@@ -227,10 +226,9 @@ const chartConfig = {
 function searchString(fleet: SubEquipmentFleet, year: number, month?: number) {
   const params = new URLSearchParams()
   if (fleet !== "all") params.set("fleet", fleet)
-  if (year !== new Date().getFullYear()) params.set("year", String(year))
+  params.set("year", String(year))
   if (month !== undefined) params.set("month", String(month))
-  const query = params.toString()
-  return query ? `?${query}` : ""
+  return `?${params.toString()}`
 }
 
 /** Spend going up is bad news for a cost view, so increases read red. */
@@ -291,15 +289,13 @@ export function SubEquipmentInsights({
     subEquipment: string
     query: AnalyticsSparesDrilldownQuery
   } | null>(null)
-  const currentYear = new Date().getFullYear()
-  const years = Array.from(
-    new Set([
-      ...Array.from({ length: YEAR_SPAN }, (_, index) => currentYear - index),
-      year,
-    ])
-  ).sort((left, right) => right - left)
   const label = periodLabel(year, month)
-  const priorLabel = month === undefined ? `${year - 1}` : "prior month"
+  const priorLabel =
+    month !== undefined
+      ? "prior month"
+      : summary.priorIsSamePeriodLastYear
+        ? `same period ${year - 1}`
+        : `${year - 1}`
   const totalChange = percentChange(summary.totalUsd, summary.priorPeriodTotalUsd)
   const [chartMode, setChartMode] = useState<ChartMode>("donut")
   const chartRows = summary.rows.slice(0, CHART_LIMIT)
@@ -360,26 +356,12 @@ export function SubEquipmentInsights({
           </Tabs>
         </div>
 
-        <div className="flex min-w-0 flex-col gap-1.5 lg:w-[140px]">
-          <Label htmlFor="sub-equipment-year">Year</Label>
-          <Select
-            value={String(year)}
-            onValueChange={(value) => {
-              if (value) goTo({ year: Number(value) })
-            }}
-          >
-            <SelectTrigger id="sub-equipment-year" className="w-full">
-              <SelectValue placeholder="Year" />
-            </SelectTrigger>
-            <SelectContent>
-              {years.map((option) => (
-                <SelectItem key={option} value={String(option)}>
-                  {option}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <AnalyticsYearSelect
+          id="sub-equipment-year"
+          className="lg:w-[140px]"
+          year={year}
+          onYearChange={(next) => goTo({ year: next })}
+        />
 
         <div className="flex min-w-0 flex-col gap-1.5 lg:w-[200px]">
           <Label htmlFor="sub-equipment-month">Month</Label>

@@ -86,6 +86,31 @@ export function periodDateRange(
   }
 }
 
+/**
+ * Date range the selected period is compared with. The current year is still
+ * running, so its full-year view compares with last year up to the same day
+ * (29 Feb falls back to 28 Feb) rather than with all 12 months.
+ */
+export function priorPeriodRange(
+  year: number,
+  month?: number,
+  now: Date = new Date()
+): { startDate: string; endDate: string; isSamePeriodLastYear: boolean } {
+  const prior = priorPeriod(year, month)
+  const range = periodDateRange(prior.year, prior.month)
+  if (month !== undefined || year !== now.getFullYear()) {
+    return { ...range, isSamePeriodLastYear: false }
+  }
+
+  const monthEnd = periodDateRange(prior.year, now.getMonth() + 1).endDate
+  const day = Math.min(now.getDate(), Number(monthEnd.slice(8)))
+  return {
+    startDate: range.startDate,
+    endDate: `${monthEnd.slice(0, 8)}${String(day).padStart(2, "0")}`,
+    isSamePeriodLastYear: true,
+  }
+}
+
 export function periodLabel(year: number, month?: number): string {
   if (month === undefined) return `Full Year ${year}`
   return `${MONTH_NAMES[month - 1] ?? ""} ${year}`.trim()

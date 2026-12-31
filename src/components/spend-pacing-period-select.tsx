@@ -1,7 +1,8 @@
 "use client"
 
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 
+import { AnalyticsYearSelect } from "@/components/analytics-year-select"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -17,16 +18,48 @@ import {
   type AnalyticsPeriod,
 } from "@/lib/analytics-period"
 
+// The Financials page has two independent selectors, `year` and `period`, so
+// changing one must keep the other in the URL.
+function useReplaceSearchParam(name: "year" | "period") {
+  const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+
+  return (value: string) => {
+    const params = new URLSearchParams(searchParams)
+    params.set(name, value)
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false })
+  }
+}
+
+// Drives `?year=YYYY`: the monthly figures table and the Monthly Spend / CPK
+// chart.
+export function FinancialsYearSelect({ year }: { year: number }) {
+  const replaceYear = useReplaceSearchParam("year")
+
+  return (
+    <div className="flex max-w-[260px] flex-col gap-1.5 sm:w-[200px]">
+      <AnalyticsYearSelect
+        id="financials-year"
+        year={year}
+        onYearChange={(next) => replaceYear(String(next))}
+      />
+      <p className="text-xs text-muted-foreground">
+        Sets the month-on-month table and the monthly spend / CPK chart.
+      </p>
+    </div>
+  )
+}
+
 // Drives the `?period=YYYY-MM` search param that scopes the Daily and
-// Weekly spend pacing charts below. The Monthly Spend trend chart is
-// intentionally not wired to this control — it always shows full history.
+// Weekly spend pacing charts below. The monthly table and chart follow
+// `FinancialsYearSelect` instead.
 export function SpendPacingPeriodSelect({
   period,
 }: {
   period: AnalyticsPeriod
 }) {
-  const router = useRouter()
-  const pathname = usePathname()
+  const replacePeriod = useReplaceSearchParam("period")
   const value = formatAnalyticsPeriod(period)
 
   const options = analyticsPeriodOptions()
@@ -38,7 +71,7 @@ export function SpendPacingPeriodSelect({
   function onValueChange(next: string | null) {
     if (!next || next === value) return
 
-    router.replace(`${pathname}?period=${next}`, { scroll: false })
+    replacePeriod(next)
   }
 
   return (
@@ -57,8 +90,7 @@ export function SpendPacingPeriodSelect({
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">
-        Filters the Daily and Weekly spend pacing charts below. Monthly
-        spend history is unaffected.
+        Filters the Daily and Weekly spend pacing charts only.
       </p>
     </div>
   )

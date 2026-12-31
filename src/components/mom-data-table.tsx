@@ -36,8 +36,8 @@ const MONTH_COLUMNS = [
 
 export type MomDataPoint = {
   month: string
-  totalUsd: number
-  cpk: number
+  totalUsd: number | null
+  cpk: number | null
 }
 
 const usdFormat = new Intl.NumberFormat("en-US", {
@@ -60,17 +60,19 @@ function byMonth<T extends { month: string }>(rows: T[]) {
   return new Map(rows.map((row) => [row.month, row]))
 }
 
-function formatOrDash(value: number | undefined, format: (n: number) => string) {
-  if (value === undefined || !Number.isFinite(value)) return "—"
+function formatOrDash(value: number | null | undefined, format: (n: number) => string) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—"
   return format(value)
 }
 
 export function MomDataTable({
+  year,
   data,
   fleetKm,
 }: {
+  year: number
   data: MomDataPoint[]
-  fleetKm: { month: string; totalKm: number }[]
+  fleetKm: { month: string; totalKm: number | null }[]
 }) {
   const tableRef = useRef<HTMLDivElement>(null)
   const spendByMonth = byMonth(data)
@@ -91,7 +93,7 @@ export function MomDataTable({
       <CardHeader>
         <CardTitle>Month-on-month figures</CardTitle>
         <CardDescription>
-          Raw USD spend, fleet kilometres, and cost per km
+          Raw USD spend, fleet kilometres, and cost per km for {year}
         </CardDescription>
       </CardHeader>
       <CardContent>

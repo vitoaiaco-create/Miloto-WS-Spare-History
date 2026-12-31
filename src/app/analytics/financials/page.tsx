@@ -3,7 +3,10 @@ import { redirect } from "next/navigation"
 
 import { getSpendPacing, getYtdAnalytics } from "@/actions/analytics"
 import { AnalyticsDashboard } from "@/components/analytics-dashboard"
-import { parseAnalyticsPeriod } from "@/lib/analytics-period"
+import {
+  parseAnalyticsPeriod,
+  parseAnalyticsYear,
+} from "@/lib/analytics-period"
 
 type SearchParams = { [key: string]: string | string[] | undefined }
 
@@ -27,11 +30,11 @@ export default async function AnalyticsFinancialsPage({
     redirect("/")
   }
 
-  // The Monthly Spend chart (`getYtdAnalytics`) always covers the full
-  // calendar year and is never scoped by the `period` selector below —
-  // only the Daily/Weekly spend pacing charts (`getSpendPacing`) are.
-  const year = new Date().getFullYear()
+  // `year` drives the monthly table and Monthly Spend / CPK chart
+  // (`getYtdAnalytics`); `period` drives only the Daily/Weekly spend pacing
+  // charts (`getSpendPacing`). The two are independent.
   const resolvedSearchParams = await searchParams
+  const year = parseAnalyticsYear(resolvedSearchParams.year)
   const period = parseAnalyticsPeriod(resolvedSearchParams.period)
 
   const [
@@ -52,6 +55,7 @@ export default async function AnalyticsFinancialsPage({
 
   return (
     <AnalyticsDashboard
+      year={year}
       period={period}
       combinedCpk={combinedCpk}
       motiveCpk={motiveCpk}
